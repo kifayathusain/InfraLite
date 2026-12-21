@@ -1,0 +1,1293 @@
+openapi: 3.1.0
+info:
+  title: InfraLite
+  version: 1.0.0
+servers:
+  - url: /api/v1
+security:
+  - session: []
+paths:
+  /health:
+    get:
+      security: []
+      summary: Check process liveness
+      responses:
+        '200': {description: Process is listening}
+  /ready:
+    get:
+      security: []
+      summary: Check migrated SQLite availability
+      responses:
+        '200': {description: Ready}
+        '503': {description: State unavailable}
+  /setup:
+    post:
+      security: []
+      summary: Initialize the sole administrator with the bootstrap file token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - {$ref: '#/components/schemas/Credentials'}
+                - type: object
+                  required: [bootstrapToken]
+                  properties:
+                    bootstrapToken: {type: string, writeOnly: true}
+      responses:
+        '201': {description: Administrator created}
+        '403': {description: Untrusted origin or expired or invalid token}
+        '409': {description: Setup complete}
+  /session:
+    get:
+      security: []
+      summary: Get setup and authentication state and the signed-in CSRF token
+      responses:
+        '200': {description: setupRequired, authenticated and optional csrfToken}
+    post:
+      security: []
+      summary: Sign in and rotate the session token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Credentials'}
+      responses:
+        '200': {description: Session created and cookie set}
+        '401': {description: Invalid credentials}
+        '429': {description: Authentication rate limit}
+    delete:
+      security: [{session: [], csrf: []}]
+      summary: Revoke the current session
+      responses:
+        '204': {description: Signed out}
+  /overview:
+    get:
+      summary: Read manager uptime, optional host gauges, daemon status, health counts and recent activity
+      responses:
+        '200': {description: Unavailable readings are null}
+  /audit:
+    get:
+      summary: Page sanitized audit records newest first
+      parameters:
+        - {$ref: '#/components/parameters/Limit'}
+        - {$ref: '#/components/parameters/Cursor'}
+      responses:
+        '200': {$ref: '#/components/responses/List'}
+  /events:
+    get:
+      summary: Page recent durable activity from the audit log
+      parameters:
+        - {$ref: '#/components/parameters/Limit'}
+        - {$ref: '#/components/parameters/Cursor'}
+      responses:
+        '200': {$ref: '#/components/responses/List'}
+  /containers:
+    get:
+      summary: List containers including stopped and discovered ones
+      parameters:
+        - {$ref: '#/components/parameters/Limit'}
+        - {$ref: '#/components/parameters/Cursor'}
+      responses:
+        '200': {$ref: '#/components/responses/List'}
+  /containers/{id}:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    get:
+      summary: Inspect a container using its full immutable ID
+      responses:
+        '200': {description: Redacted details including state, ownership, mounts, networks and revision}
+        '404': {description: Container missing}
+  /containers/{id}/actions:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    post:
+      security: [{session: [], csrf: []}]
+      summary: Queue a revision-checked container operation
+      parameters:
+        - {$ref: '#/components/parameters/Idempotency'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action, expectedRevision]
+              properties:
+                action:
+                  enum: [enable-control, enable-management, release-control, refresh-baseline, start, stop, pause, resume, restart, update, remove, connect, disconnect]
+                expectedRevision: {type: string}
+                confirmation: {type: string}
+                confirmName: {type: string}
+                restartPolicy: {enum: ['no', always, unless-stopped, on-failure]}
+                restartRetries: {type: integer, minimum: 0, maximum: 100}
+                memoryBytes: {type: integer, minimum: 6291456}
+                nanoCpus: {type: integer, minimum: 10000000, maximum: 256000000000}
+                networkId: {type: string}
+      responses:
+        '202': {$ref: '#/components/responses/Accepted'}
+        '403': {description: Ownership or access forbids the operation}
+        '409': {description: Target identity, revision or state changed, or the idempotency key conflicts}
+        '422': {description: Invalid action fields}
+  /containers/{id}/remove-preview:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    post:
+      security: [{session: [], csrf: []}]
+      summary: Preview stopped container deletion with attached mounts and a two-minute confirmation
+      responses:
+        '200': {description: Resource identity, revision, loss and confirmation}
+  /containers/{id}/stats:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    get:
+      summary: Sample CPU, memory and network usage of a running container
+      responses:
+        '200': {description: Container usage sample}
+  /containers/{id}/logs:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    get:
+      summary: Read or follow a bounded container log tail
+      parameters:
+        - {in: query, name: tail, schema: {type: integer, minimum: 1, maximum: 500, default: 100}}
+        - {in: query, name: since, schema: {type: string, format: date-time}}
+        - {in: query, name: stream, schema: {enum: [stdout, stderr, both], default: both}}
+        - {in: query, name: follow, schema: {enum: ['1']}}
+        - {in: query, name: download, schema: {enum: ['1']}}
+      responses:
+        '200':
+          description: Plain text or SSE log events with JSON string data when following
+          content:
+            text/plain: {schema: {type: string}}
+            text/event-stream: {schema: {type: string}}
+        '429': {description: Stream limit}
+  /images:
+    get:
+      summary: List local images
+      parameters:
+        - {$ref: '#/components/parameters/Limit'}
+        - {$ref: '#/components/parameters/Cursor'}
+      responses:
+        '200': {$ref: '#/components/responses/List'}
+  /images/{id}:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    get:
+      summary: Read image tags, repository digests, size and dependent containers by image ID
+      responses:
+        '200': {description: Redacted image details and dependencies}
+  /images/pull:
+    post:
+      security: [{session: [], csrf: []}]
+      summary: Pull an anonymous public Docker Hub or GHCR image
+      parameters:
+        - {$ref: '#/components/parameters/Idempotency'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reference]
+              properties:
+                reference: {type: string}
+      responses:
+        '202': {$ref: '#/components/responses/Accepted'}
+  /networks:
+    get:
+      summary: List Docker networks
+      parameters:
+        - {$ref: '#/components/parameters/Limit'}
+        - {$ref: '#/components/parameters/Cursor'}
+      responses:
+        '200': {$ref: '#/components/responses/List'}
+  /networks/{id}:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    get:
+      summary: Inspect a network and dependent containers
+      responses:
+        '200': {description: Redacted network details and dependencies}
+  /volumes:
+    get:
+      summary: List named volumes
+      parameters:
+        - {$ref: '#/components/parameters/Limit'}
+        - {$ref: '#/components/parameters/Cursor'}
+      responses:
+        '200': {$ref: '#/components/responses/List'}
+    post:
+      security: [{session: [], csrf: []}]
+      summary: Create a named volume with the local driver and no host bind options
+      parameters:
+        - {$ref: '#/components/parameters/Idempotency'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: {type: string}
+      responses:
+        '202': {$ref: '#/components/responses/Accepted'}
+  /volumes/{id}:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    get:
+      summary: Inspect a named volume and dependent containers
+      responses:
+        '200': {description: Redacted volume details and dependencies}
+  /cleanup/preview:
+    post:
+      security: [{session: [], csrf: []}]
+      summary: Preview cleanup for one image or named volume
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CleanupTarget'}
+      responses:
+        '200': {description: Exact target, dependencies, loss, reclaim upper bound and optional two-minute confirmation}
+  /cleanup/apply:
+    post:
+      security: [{session: [], csrf: []}]
+      summary: Queue a fresh dependency and identity check before deleting the selected resource
+      parameters:
+        - {$ref: '#/components/parameters/Idempotency'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - {$ref: '#/components/schemas/CleanupTarget'}
+                - type: object
+                  required: [confirmation]
+                  properties:
+                    confirmation: {type: string}
+                    confirmVolume: {type: string, description: Required exact volume name for volume data loss}
+      responses:
+        '202': {$ref: '#/components/responses/Accepted'}
+        '403': {description: Volume confirmation missing or incorrect}
+        '409': {description: Preview expired, dependencies changed, or the resource is protected}
+  /cleanup/usage:
+    get:
+      summary: Read the daemon's build cache usage and reclaimable estimate
+      responses:
+        '200': {description: Build cache total and reclaimable bytes}
+  /jobs/{id}:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    get:
+      summary: Read durable job state and safe progress details
+      responses:
+        '200': {description: Job ID, state, timestamps, actor, operation, target and message}
+  /jobs/{id}/events:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    get:
+      summary: Stream job progress and replay events after Last-Event-ID
+      parameters:
+        - {in: header, name: Last-Event-ID, schema: {type: string}}
+      responses:
+        '200':
+          description: SSE progress records with monotonically increasing IDs
+          content:
+            text/event-stream: {schema: {type: string}}
+  /jobs/{id}/cancel:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    post:
+      security: [{session: [], csrf: []}]
+      summary: Cancel a job that has not started
+      responses:
+        '204': {description: Cancelled}
+        '409': {description: Job is no longer queued}
+  /registries:
+    get:
+      summary: List registry metadata and credential presence
+      parameters:
+        - {$ref: '#/components/parameters/Limit'}
+        - {$ref: '#/components/parameters/Cursor'}
+      responses:
+        '200': {description: Request completed}
+    post:
+      summary: Create a trusted registry and optionally seal credentials
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RegistryInput'}
+      responses:
+        '201': {description: Request completed}
+  /registries/{id}:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    get:
+      summary: Read registry metadata
+      responses:
+        '200': {description: Request completed}
+    patch:
+      summary: Update name or rotate credentials at the expected revision
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RegistryInput'}
+      responses:
+        '200': {description: Request completed}
+    delete:
+      summary: Delete an unreferenced registry using the numeric If-Match revision
+      security: [{session: [], csrf: []}]
+      parameters:
+        - {in: header, name: If-Match, required: true, schema: {type: integer}}
+      responses:
+        '204': {description: Request completed}
+  /registries/{id}/test:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    post:
+      summary: Test a saved registry connection
+      security: [{session: [], csrf: []}]
+      responses:
+        '200': {description: Request completed}
+  /registries/{id}/tags:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    get:
+      summary: List tags by repository with limit and cursor
+      parameters:
+        - {$ref: '#/components/parameters/Limit'}
+        - {$ref: '#/components/parameters/Cursor'}
+        - {in: query, name: repository, required: true, schema: {type: string}}
+      responses:
+        '200': {description: Request completed}
+  /images/resolve:
+    post:
+      summary: Preview the local image ID or pinned registry digest for the Docker platform
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ImageRequest'}
+      responses:
+        '200': {description: Request completed}
+  /images/resolved-pull:
+    post:
+      summary: Resolve and pull an image through a durable job
+      security: [{session: [], csrf: []}]
+      parameters:
+        - {$ref: '#/components/parameters/Idempotency'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ImageRequest'}
+      responses:
+        '202': {$ref: '#/components/responses/Accepted'}
+  /apps:
+    get:
+      summary: List application drafts and active deployment references
+      parameters:
+        - {$ref: '#/components/parameters/Limit'}
+        - {$ref: '#/components/parameters/Cursor'}
+      responses:
+        '200': {description: Request completed}
+    post:
+      summary: Create an application draft
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AppDraft'}
+      responses:
+        '201': {description: Request completed}
+  /apps/preview:
+    post:
+      summary: Validate an application draft and resolve its image
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AppDraft'}
+      responses:
+        '200': {description: Request completed}
+  /apps/{id}:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    get:
+      summary: Read application configuration and active deployment
+      responses:
+        '200': {description: Request completed}
+    patch:
+      summary: Save a new desired configuration revision
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AppConfigUpdate'}
+      responses:
+        '200': {description: Request completed}
+  /apps/{id}/config-preview:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    post:
+      summary: Compare desired settings and report recreation effects
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AppConfigUpdate'}
+      responses:
+        '200': {description: Request completed}
+  /apps/env/import:
+    post:
+      summary: Parse literal dotenv content without expanding values
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DotenvInput'}
+      responses:
+        '200': {description: Request completed}
+  /apps/{id}/secrets:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    get:
+      summary: List application secret references without contents
+      responses:
+        '200': {description: Request completed}
+    post:
+      summary: Create an independently encrypted application secret
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AppSecretInput'}
+      responses:
+        '201': {description: Request completed}
+  /apps/{id}/duplicate:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    post:
+      summary: Copy a draft without sharing private credentials or writable mounts
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DuplicateInput'}
+      responses:
+        '201': {description: Request completed}
+  /apps/{id}/deployments:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    get:
+      summary: List immutable deployment snapshots and current states
+      parameters:
+        - {$ref: '#/components/parameters/Limit'}
+        - {$ref: '#/components/parameters/Cursor'}
+      responses:
+        '200': {description: Request completed}
+    post:
+      summary: Queue an initial deployment, recreation, upgrade or redeploy
+      security: [{session: [], csrf: []}]
+      parameters:
+        - {$ref: '#/components/parameters/Idempotency'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ReleaseInput'}
+      responses:
+        '202': {$ref: '#/components/responses/Accepted'}
+  /apps/{id}/deployment-preview:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    post:
+      summary: Resolve the planned deployment and show cutover strategy and downtime
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ReleaseInput'}
+      responses:
+        '200': {description: Request completed}
+  /deployments/{id}/rollback:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    post:
+      summary: Queue rollback using a retained image and configuration
+      security: [{session: [], csrf: []}]
+      parameters:
+        - {$ref: '#/components/parameters/Idempotency'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ReleaseInput'}
+      responses:
+        '202': {$ref: '#/components/responses/Accepted'}
+  /projects:
+    get:
+      summary: List discovered and managed Compose projects and integration availability
+      parameters:
+        - {$ref: '#/components/parameters/Limit'}
+        - {$ref: '#/components/parameters/Cursor'}
+      responses:
+        '200': {description: Request completed}
+    post:
+      summary: Create a validated Compose file under the configured root
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ComposeInput'}
+      responses:
+        '201': {description: Request completed}
+  /projects/import:
+    post:
+      summary: Explicitly import an existing Compose source under the configured root
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ComposeInput'}
+      responses:
+        '201': {description: Request completed}
+  /projects/{id}:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    patch:
+      summary: Replace a managed Compose file after validating its observed revision
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ComposeEdit'}
+      responses:
+        '200': {description: Request completed}
+  /projects/{id}/preview:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    get:
+      summary: Read effective Compose settings and drift without environment values
+      responses:
+        '200': {description: Request completed}
+  /projects/{id}/refresh:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    post:
+      summary: Accept reviewed external file and identity changes
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ComposeEdit'}
+      responses:
+        '200': {description: Request completed}
+  /projects/{id}/actions:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    post:
+      summary: Queue up, start, stop or restart against the saved Compose revision
+      security: [{session: [], csrf: []}]
+      parameters:
+        - {$ref: '#/components/parameters/Idempotency'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ComposeAction'}
+      responses:
+        '202': {$ref: '#/components/responses/Accepted'}
+  /proxy/routes:
+    get:
+      summary: Read Caddy discovery, source, import and route diagnostics
+      responses:
+        '200': {description: Caddy inventory with redacted source and editability}
+  /proxy/logs:
+    get:
+      summary: Read recent Caddy diagnostic metadata
+      responses:
+        '200': {description: Redacted diagnostic entries}
+  /proxy/managed:
+    get:
+      summary: Read InfraLite-managed Caddy routes
+      responses:
+        '200': {description: Managed routes}
+  /proxy/preview:
+    post:
+      summary: Preview a route change and bind confirmation to the reviewed files
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ProxyProposal'}
+      responses:
+        '200': {description: File changes and expiring confirmation}
+  /proxy/apply:
+    post:
+      summary: Queue validation, apply, reload and probe of the confirmed proposal
+      security: [{session: [], csrf: []}]
+      parameters:
+        - {$ref: '#/components/parameters/Idempotency'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - {$ref: '#/components/schemas/ProxyProposal'}
+                - type: object
+                  required: [confirmation]
+                  properties:
+                    confirmation: {type: string}
+      responses:
+        '202': {$ref: '#/components/responses/Accepted'}
+  /proxy/revisions:
+    get:
+      summary: List Caddy revision outcomes and observed certificate status
+      parameters:
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200': {description: Revision history}
+  /proxy/revisions/{id}/restore:
+    post:
+      summary: Queue a confirmed restore of an eligible Caddy revision
+      security: [{session: [], csrf: []}]
+      parameters:
+        - {$ref: '#/components/parameters/ID'}
+        - {$ref: '#/components/parameters/Idempotency'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [confirm]
+              properties:
+                confirm: {type: boolean, const: true}
+      responses:
+        '202': {$ref: '#/components/responses/Accepted'}
+  /instances:
+    get:
+      summary: List registered PostgreSQL instances
+      parameters:
+        - {$ref: '#/components/parameters/Limit'}
+        - {$ref: '#/components/parameters/Cursor'}
+      responses:
+        '200': {$ref: '#/components/responses/List'}
+    post:
+      summary: Test credentials and register an explicit PostgreSQL endpoint
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, host, username, password]
+              properties:
+                name: {type: string}
+                host: {type: string}
+                port: {type: integer, minimum: 1, maximum: 65535, default: 5432}
+                maintenanceDatabase: {type: string, default: postgres}
+                username: {type: string}
+                password: {type: string, writeOnly: true}
+                containerId: {type: string}
+                tls: {enum: [verify-full, disable], default: verify-full}
+      responses:
+        '201': {description: Registered endpoint with no credential material}
+  /instances/candidates:
+    get:
+      summary: Discover PostgreSQL Docker candidates without connecting to the cluster
+      responses:
+        '200': {$ref: '#/components/responses/List'}
+  /instances/{id}:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    get:
+      summary: Inspect server version, maintenance database storage, sessions and capabilities
+      responses:
+        '200': {description: Registered instance and current capabilities}
+  /instances/{id}/logs:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    get:
+      summary: Read bounded log severity from a related PostgreSQL container
+      responses:
+        '200': {description: Log availability and recent event severity}
+  /instances/provision:
+    post:
+      summary: Queue private PostgreSQL 18 provisioning from a pinned local image
+      security: [{session: [], csrf: []}]
+      parameters:
+        - {$ref: '#/components/parameters/Idempotency'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, image]
+              properties:
+                name: {type: string}
+                image: {type: string, pattern: '^docker\.io/library/postgres@sha256:[a-f0-9]{64}$'}
+      responses:
+        '202': {$ref: '#/components/responses/Accepted'}
+  /instances/{id}/databases:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    get:
+      summary: List database owners, sizes, client counts and management status
+      parameters:
+        - {$ref: '#/components/parameters/Limit'}
+        - {$ref: '#/components/parameters/Cursor'}
+      responses:
+        '200': {$ref: '#/components/responses/List'}
+    post:
+      summary: Queue creation of an owned database
+      security: [{session: [], csrf: []}]
+      parameters:
+        - {$ref: '#/components/parameters/Idempotency'}
+      requestBody:
+        $ref: '#/components/requestBodies/PostgresDatabase'
+      responses:
+        '202': {$ref: '#/components/responses/Accepted'}
+  /instances/{id}/databases/owner:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    post:
+      summary: Queue a managed database owner change
+      security: [{session: [], csrf: []}]
+      requestBody:
+        $ref: '#/components/requestBodies/PostgresDatabase'
+      responses:
+        '202': {$ref: '#/components/responses/Accepted'}
+  /instances/{id}/databases/drop-preview:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    post:
+      summary: Save an expiring preview bound to the database OID, owner and actor
+      security: [{session: [], csrf: []}]
+      requestBody:
+        $ref: '#/components/requestBodies/PostgresDatabase'
+      responses:
+        '200': {description: Target database, confirmation token and expiry}
+  /instances/{id}/databases/drop:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    post:
+      summary: Queue a confirmed drop without terminating active sessions
+      security: [{session: [], csrf: []}]
+      requestBody:
+        $ref: '#/components/requestBodies/PostgresDatabase'
+      responses:
+        '202': {$ref: '#/components/responses/Accepted'}
+  /instances/{id}/roles:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    get:
+      summary: List PostgreSQL roles and group memberships
+      parameters:
+        - {$ref: '#/components/parameters/Limit'}
+        - {$ref: '#/components/parameters/Cursor'}
+      responses:
+        '200': {$ref: '#/components/responses/List'}
+    post:
+      summary: Queue creation, login changes, password rotation, membership or a confirmed role drop
+      security: [{session: [], csrf: []}]
+      parameters:
+        - {$ref: '#/components/parameters/Idempotency'}
+      requestBody:
+        $ref: '#/components/requestBodies/PostgresRole'
+      responses:
+        '202': {$ref: '#/components/responses/Accepted'}
+  /instances/{id}/roles/impact:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+      - {in: query, name: name, required: true, schema: {type: string}}
+    get:
+      summary: Read active clients, memberships and shared dependencies across databases
+      responses:
+        '200': {description: Role and dependency counts}
+  /instances/{id}/roles/drop-preview:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    post:
+      summary: Preview dependency-safe role deletion
+      security: [{session: [], csrf: []}]
+      requestBody:
+        $ref: '#/components/requestBodies/PostgresRole'
+      responses:
+        '200': {description: Role impact and optional expiring confirmation}
+  /instances/{id}/access:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+      - {in: query, name: role, required: true, schema: {type: string}}
+      - {in: query, name: database, required: true, schema: {type: string}}
+      - {in: query, name: schema, required: true, schema: {type: string}}
+    get:
+      summary: Inspect PUBLIC privileges, inherited roles and effective CONNECT access
+      responses:
+        '200': {description: Scoped and cross-database observations}
+  /instances/{id}/grants:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    post:
+      summary: Queue a scoped grant or revocation of existing and default privileges
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role, database, preset]
+              properties:
+                role: {type: string}
+                database: {type: string}
+                schema: {type: string}
+                preset: {enum: [owner, app, read-only, migration, backup]}
+                revoke: {type: boolean}
+                creators: {type: array, items: {type: string}}
+      responses:
+        '202': {$ref: '#/components/responses/Accepted'}
+  /instances/{id}/connections:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    post:
+      summary: Generate client formats and optionally reveal a saved login after password reauthentication
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role, database, endpoint]
+              properties:
+                role: {type: string}
+                database: {type: string}
+                endpoint: {enum: [registered, private, tunnel]}
+                tunnelPort: {type: integer, minimum: 1, maximum: 65535}
+                reveal: {type: boolean}
+                adminPassword: {type: string, writeOnly: true}
+      responses:
+        '200': {description: No-store response containing client formats and credential availability}
+        '403': {description: Password reauthentication was declined}
+  /backups:
+    get:
+      summary: List checked database archives
+      responses:
+        '200': {description: Backup list with localExpired, pendingDestination and recorded cloud generation}
+    post:
+      summary: Queue manual database backup
+      responses:
+        '202': {description: Backup job accepted}
+  /backups/import:
+    post:
+      summary: Import an explicitly trusted custom archive up to 128 MiB
+      parameters:
+        - {name: X-Backup-Instance, in: header, required: true, schema: {type: string}}
+        - {name: X-Backup-Database, in: header, required: true, schema: {type: string}}
+        - {name: X-Backup-SHA256, in: header, required: true, schema: {type: string}}
+        - {name: X-Confirm-Trusted-Archive, in: header, required: true, schema: {type: string, enum: ['yes']}}
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: {type: string, format: binary}
+      responses:
+        '201': {description: Archive verified and registered}
+        '422': {description: Import rejected}
+  /backups/{id}/download:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    get:
+      summary: Download checked archive
+      responses:
+        '200': {description: Private archive attachment}
+        '409': {description: The local copy expired or failed integrity verification}
+  /backups/{id}/verify:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    post:
+      summary: Queue archive verification
+      responses:
+        '202': {description: Verification job accepted}
+  /schedules:
+    get:
+      summary: List daily backup schedules
+      responses:
+        '200': {description: Schedule list with next UTC runs and local and cloud retention periods}
+    post:
+      summary: Save daily backup schedule
+      responses:
+        '201': {description: Schedule saved}
+        '422': {description: Invalid daily schedule or cloud destination}
+  /destinations:
+    get:
+      summary: List GCS destinations
+      responses:
+        '200': {description: Destination list}
+    post:
+      summary: Register GCS bucket and prefix
+      responses:
+        '201': {description: Destination saved}
+        '409': {description: Bucket and prefix already registered}
+  /destinations/{id}/test:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    post:
+      summary: Check GCS connection
+      responses:
+        '200': {description: Connected}
+  /backups/{id}/upload:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    post:
+      summary: Queue resumable archive and manifest upload
+      responses:
+        '202': {description: Upload job accepted}
+        '409': {description: Backup already has a different cloud destination}
+  /backups/{id}/cloud-delete:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    post:
+      summary: Remove confirmed exact remote generation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [confirmId, generation]
+              properties:
+                confirmId: {type: string, description: Exact backup ID}
+                generation: {type: string, description: Archive generation shown in backup history}
+      responses:
+        '202': {description: Deletion job accepted}
+        '409': {description: The confirmed generation is stale or the local copy is unavailable}
+  /restores:
+    post:
+      summary: Restore trusted local or generation-pinned cloud archive into a fresh database
+      responses:
+        '202': {description: Restore job accepted}
+  /backup-sets:
+    get:
+      summary: List backup set manifests
+      responses:
+        '200': {description: Manifest list}
+    post:
+      summary: Create logical archive and selected file set
+      responses:
+        '202': {description: Set job accepted}
+  /backup-sets/{id}/stage:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    post:
+      summary: Verify and stage set without changing live targets
+      responses:
+        '202': {description: Stage job accepted}
+  /backup-sets/{id}/restore:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    post:
+      summary: Stage application files and restore staged archive into a new database
+      responses:
+        '202': {description: Set restore job accepted}
+  /security:
+    get:
+      summary: Read administrator factor and session status
+      responses:
+        '200': {description: Security status}
+  /security/totp/begin:
+    post:
+      summary: Begin password-reauthenticated TOTP enrollment
+      responses:
+        '200': {description: Ephemeral enrollment secret and expiry}
+        '403': {description: Authentication or CSRF failure}
+  /security/totp/confirm:
+    post:
+      summary: Confirm session-bound enrollment with password and TOTP
+      responses:
+        '200': {description: One-time recovery codes}
+        '422': {description: Invalid code}
+  /security/totp/disable:
+    post:
+      summary: Disable TOTP with password and unused factor
+      responses:
+        '204': {description: Disabled}
+  /security/sessions/revoke:
+    post:
+      summary: Revoke other sessions after password check
+      responses:
+        '204': {description: Revoked}
+  /jobs:
+    get:
+      summary: List authenticated actor's durable jobs
+      responses:
+        '200': {description: Paginated job history}
+components:
+  requestBodies:
+    PostgresRole:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [name]
+            properties:
+              action: {enum: [create, login, rotate, add-member, remove-member, drop]}
+              name: {type: string}
+              member: {type: string}
+              login: {type: boolean}
+              confirmation: {type: string}
+              confirmName: {type: string}
+    PostgresDatabase:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [name]
+            properties:
+              name: {type: string}
+              owner: {type: string}
+              confirmation: {type: string}
+              confirmName: {type: string}
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: infralite_session
+      description: HTTPS uses the Secure __Host-infralite_session cookie.
+    csrf:
+      type: apiKey
+      in: header
+      name: X-CSRF-Token
+      description: Mutations also require the exact configured browser Origin.
+  parameters:
+    ID: {in: path, name: id, required: true, schema: {type: string}}
+    Limit: {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+    Cursor: {in: query, name: cursor, schema: {type: string}}
+    Idempotency: {in: header, name: Idempotency-Key, schema: {type: string, maxLength: 128}}
+  responses:
+    Accepted:
+      description: Persisted job or replay of an identical request
+      headers:
+        Location: {schema: {type: string}}
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [jobId, state]
+            properties:
+              jobId: {type: string}
+              state: {enum: [queued, running, succeeded, failed, cancelled, needs_review]}
+    List:
+      description: Page of resources with an empty nextCursor on the last page
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [items, nextCursor]
+            properties:
+              items: {type: array, items: {type: object}}
+              nextCursor: {type: string}
+  schemas:
+    ProxyProposal:
+      type: object
+      required: [action, route]
+      properties:
+        action: {enum: [save, extract, delete]}
+        existing: {type: string}
+        route:
+          type: object
+          properties:
+            id: {type: string}
+            domain: {type: string}
+            aliases: {type: array, items: {type: string}}
+            containerId: {type: string}
+            upstream: {type: string}
+            port: {type: integer, minimum: 1, maximum: 65535}
+            enabled: {type: boolean}
+            tls: {enum: [auto, http, internal]}
+            compression: {enum: [gzip, zstd, both]}
+            headerPolicy: {enum: [security]}
+            redirect: {type: string}
+            probePath: {type: string}
+            paths:
+              type: array
+              items:
+                type: object
+                required: [prefix]
+                properties:
+                  prefix: {type: string}
+                  stripPrefix: {type: boolean}
+                  containerId: {type: string}
+                  upstream: {type: string}
+                  port: {type: integer, minimum: 1, maximum: 65535}
+                  redirect: {type: string}
+    Credentials:
+      type: object
+      required: [username, password]
+      properties:
+        username: {type: string, minLength: 3, maxLength: 64}
+        password: {type: string, writeOnly: true}
+    CleanupTarget:
+      type: object
+      required: [kind, id]
+      properties:
+        kind: {enum: [images, volumes]}
+        id: {type: string}
+    RegistryInput:
+      type: object
+      properties:
+        name: {type: string}
+        host: {type: string}
+        expectedRevision: {type: integer}
+        clearCredentials: {type: boolean}
+        credentials:
+          type: object
+          writeOnly: true
+          required: [username, password]
+          properties:
+            username: {type: string}
+            password: {type: string, writeOnly: true}
+    ImageRequest:
+      type: object
+      required: [reference]
+      properties:
+        reference: {type: string}
+        registryId: {type: string}
+        pullPolicy: {enum: [always, if-missing, never]}
+        expectedDigest: {type: string}
+    AppDraft:
+      type: object
+      required: [name, config]
+      properties:
+        name: {type: string}
+        config: {$ref: '#/components/schemas/AppSettings'}
+    AppConfigUpdate:
+      type: object
+      required: [expectedRevision, config]
+      properties:
+        expectedRevision: {type: integer}
+        config: {$ref: '#/components/schemas/AppSettings'}
+    AppSettings:
+      type: object
+      required: [image, networkId, internalPort]
+      properties:
+        image: {type: string}
+        imageDigest: {type: string}
+        registryId: {type: string}
+        pullPolicy: {enum: [always, if-missing, never]}
+        networkId: {type: string}
+        internalPort: {type: integer, minimum: 1, maximum: 65535}
+        loopbackPort: {type: integer}
+        restartPolicy: {enum: ['no', always, unless-stopped, on-failure]}
+        memoryBytes: {type: integer}
+        nanoCpus: {type: integer}
+        domains:
+          type: object
+          required: [domain]
+          properties:
+            domain: {type: string}
+            aliases: {type: array, items: {type: string}}
+            tls: {enum: [auto, http, internal]}
+        health:
+          type: object
+          properties:
+            path: {type: string}
+            timeoutSeconds: {type: integer}
+        env:
+          type: array
+          items:
+            type: object
+            required: [name]
+            properties:
+              name: {type: string}
+              value: {type: string}
+              secretId: {type: string}
+        mounts:
+          type: array
+          items:
+            type: object
+            required: [type, source, target]
+            properties:
+              type: {enum: [volume, bind]}
+              source: {type: string}
+              target: {type: string}
+              readOnly: {type: boolean}
+    DotenvInput:
+      type: object
+      required: [data]
+      properties:
+        data: {type: string}
+    AppSecretInput:
+      type: object
+      required: [name, value]
+      properties:
+        name: {type: string}
+        value: {type: string, writeOnly: true}
+    DuplicateInput:
+      type: object
+      required: [name, expectedRevision]
+      properties:
+        name: {type: string}
+        expectedRevision: {type: integer}
+    ReleaseInput:
+      type: object
+      required: [expectedRevision]
+      properties:
+        expectedRevision: {type: integer}
+        expectedDigest: {type: string}
+        mode: {enum: [apply, upgrade, redeploy, rollback]}
+        sourceId: {type: string}
+        confirmDowntime: {type: boolean}
+    ComposeInput:
+      type: object
+      required: [name]
+      properties:
+        name: {type: string}
+        source: {type: string}
+        config: {type: string}
+    ComposeEdit:
+      type: object
+      required: [expectedRevision, observedRevision]
+      properties:
+        expectedRevision: {type: integer}
+        observedRevision: {type: string}
+        config: {type: string}
+    ComposeAction:
+      type: object
+      required: [expectedRevision, action]
+      properties:
+        expectedRevision: {type: integer}
+        action: {enum: [up, start, stop, restart]}
+
+
+
+

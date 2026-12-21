@@ -1,0 +1,24 @@
+name: Prepare existing-release deployment (manual)
+on:
+  workflow_dispatch:
+    inputs:
+      image:
+        description: Existing immutable GHCR digest or explicit version tag
+        required: true
+        type: string
+      project:
+        description: Existing or new Compose project name
+        default: infralite
+        type: string
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate and print deployment plan (no SSH)
+        env:
+          IMAGE: ${{ inputs.image }}
+          PROJECT: ${{ inputs.project }}
+        run: bash deploy/install.sh --image "$IMAGE" --project "$PROJECT" --dry-run

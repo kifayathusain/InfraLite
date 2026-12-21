@@ -1,0 +1,6 @@
+http://site-a.test {
+    reverse_proxy site-a:80
+}
+http://site-b.test {
+    reverse_proxy site-b:80
+}

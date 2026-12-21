@@ -1,0 +1,14 @@
+services:
+  infralite:
+    environment:
+      INFRALITE_MODE: "local"
+      INFRALITE_DOCKER_SOCKET: "/var/run/docker.sock"
+      INFRALITE_CLEANUP_IMAGE_ID: "${INFRALITE_CLEANUP_IMAGE_ID:-}"
+      INFRALITE_GCS_ADC: "${INFRALITE_GCS_ADC:-0}"
+    group_add:
+      - "${INFRALITE_DOCKER_GID:?Set the group ID of the isolated Docker socket}"
+    volumes:
+      - local-state:/data
+      - /var/run/docker.sock:/var/run/docker.sock
+volumes:
+  local-state:

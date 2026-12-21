@@ -1,0 +1,9 @@
+.git
+.local
+data
+.env
+web/node_modules
+web/test-results
+web/playwright-report
+server.exe
+internal/webui/dist

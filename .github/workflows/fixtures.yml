@@ -1,0 +1,114 @@
+name: Optional local fixtures
+on:
+  workflow_dispatch:
+    inputs:
+      docker_fixtures:
+        description: Run isolated Docker, Compose and Caddy fixtures
+        type: boolean
+        default: true
+      browser:
+        description: Run two isolated Playwright demo journeys
+        type: boolean
+        default: true
+      scan:
+        description: Run dependency vulnerability checks
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  docker:
+    if: inputs.docker_fixtures
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - run: npm --prefix web ci && npm --prefix web run build
+      - name: Preload local disposable fixtures
+        run: |
+          docker --context default pull alpine:3.23
+          docker --context default pull caddy:2.10-alpine
+          docker --context default pull postgres:18-alpine
+      - name: Actual disposable job process interruption
+        run: INFRALITE_TEST_CRASH=1 go test -count=1 -v ./internal/platform -run '^TestJobProcessCrashRecovery$'
+      - name: Docker, application, Compose and Caddy
+        env:
+          INFRALITE_TEST_DOCKER_SOCKET: /var/run/docker.sock
+          INFRALITE_TEST_DOCKER_IMAGE: alpine:3.23
+          CGO_ENABLED: '0'
+        run: |
+          go test -count=1 -v ./internal/docker -run '^TestLocalDocker'
+          go test -count=1 -v ./internal/applications -run '^TestLocalApplicationEngine$'
+          go test -count=1 -v ./internal/compose -run '^TestLocalComposePlugin$'
+          go test -count=1 -v ./internal/proxy -run '^TestLocalCaddyEngine$'
+      - name: Private PostgreSQL fixture
+        env:
+          INFRALITE_TEST_DOCKER_SOCKET: /var/run/docker.sock
+          CGO_ENABLED: '0'
+        run: |
+          set -euo pipefail
+          name="infralite-pg-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          network="$(docker --context default network create --label io.infralite.fixture="$name" "$name")"
+          id=""
+          cleanup() {
+            if [[ -n "$id" ]] && [[ "$(docker --context default inspect -f '{{index .Config.Labels "io.infralite.fixture"}}' "$id" 2>/dev/null || true)" == "$name" ]]; then
+              docker --context default rm -fv "$id"
+            fi
+            if [[ "$(docker --context default network inspect -f '{{index .Labels "io.infralite.fixture"}}' "$network" 2>/dev/null || true)" == "$name" ]]; then
+              docker --context default network rm "$network"
+            fi
+          }
+          trap cleanup EXIT
+          id="$(docker --context default run -d --name "$name" --network "$network" --label io.infralite.fixture="$name" -e POSTGRES_PASSWORD=disposable-postgres-fixture postgres:18-alpine)"
+          for attempt in $(seq 1 60); do
+            if docker --context default exec "$id" pg_isready -h 127.0.0.1 -U postgres; then break; fi
+            sleep 1
+          done
+          export INFRALITE_TEST_PG_HOST="$(docker --context default inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$id")"
+          export INFRALITE_TEST_PG_CONTAINER="$id"
+          go test -count=1 -v ./internal/postgres -run '^TestLocalPostgres'
+          # Real backup tests require native version-compatible PostgreSQL tools.
+          # This runner's tool major is verified rather than assumed.
+          if command -v pg_dump && command -v pg_restore && pg_dump --version | grep -Eq 'PostgreSQL\) (18|19|2[0-9])\.'; then
+            go test -count=1 -v ./internal/backups -run '^TestLocalPostgresBackupRestore$'
+          else
+            echo '::warning::Real backup restore not run: compatible PostgreSQL client tools unavailable.'
+          fi
+  browser:
+    if: inputs.browser
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - run: npm --prefix web ci && npm --prefix web run build
+      - run: npm --prefix web exec -- playwright install --with-deps chromium
+      - run: npm --prefix web run test:repeat
+  scan:
+    if: inputs.scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - run: npm --prefix web ci && npm --prefix web run build
+      - run: npm --prefix web audit --omit=dev
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+
+

@@ -1,0 +1,34 @@
+name: CI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm --prefix web ci
+      - run: npm --prefix web run lint
+      - run: npm --prefix web run build
+      - name: Format
+        run: test -z "$(gofmt -l cmd internal)"
+      - run: go vet ./...
+      - run: go test -race ./cmd/... ./internal/...
+      - run: go build ./cmd/server
+      - run: docker compose -f deploy/compose.yaml config --quiet
+      - run: INFRALITE_DOCKER_GID=999 docker compose -f deploy/compose.yaml -f deploy/compose.local.yaml config --quiet
+      - run: INFRALITE_IMAGE=ghcr.io/example/infralite:v0.0.1 docker compose -f deploy/compose.release.yaml config --quiet
+      - run: bash -n deploy/install.sh
+      - run: bash deploy/install.sh --image ghcr.io/example/infralite:v0.0.1 --project infralite-ci --dry-run

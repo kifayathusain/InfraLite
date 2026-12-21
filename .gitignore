@@ -1,0 +1,10 @@
+.env
+.local/
+/data/
+/web/node_modules/
+/internal/webui/dist/*
+!/internal/webui/dist/.gitkeep
+/server
+/server.exe
+/web/playwright-report/
+/web/test-results/
