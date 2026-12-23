@@ -199,7 +199,7 @@ func configDiff(before, after Config) []string {
 	}{
 		{"Image and pull policy", before.imageRequest(), after.imageRequest()}, {"Network and ports", []any{before.NetworkID, before.Port, before.HostPort}, []any{after.NetworkID, after.Port, after.HostPort}},
 		{"Resources and restart policy", []any{before.Memory, before.CPUs, before.Restart}, []any{after.Memory, after.CPUs, after.Restart}},
-		{"Readiness", before.Health, after.Health}, {"Domains", before.Domains, after.Domains}, {"Environment", before.Variables, after.Variables}, {"Storage", before.Mounts, after.Mounts},
+		{"Readiness", before.Health, after.Health}, {"Docker health check", before.DockerHealth, after.DockerHealth}, {"Domains", before.Domains, after.Domains}, {"Environment", before.Variables, after.Variables}, {"Storage", before.Mounts, after.Mounts},
 	} {
 		if !reflect.DeepEqual(field.old, field.new) {
 			changed = append(changed, field.name)

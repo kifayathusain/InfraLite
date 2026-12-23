@@ -24,8 +24,10 @@ func NewDemo() *Demo {
 	dangling := "sha256:" + strings.Repeat("d", 64)
 	sentinel := strings.Repeat("2", 64)
 	self := strings.Repeat("3", 64)
+	external := strings.Repeat("4", 64)
 	return &Demo{
 		containers: map[string]Container{
+			external:      {ID: external, Name: "external-echo", State: "exited", Image: "demo/echo:1", ImageID: imageID, Health: "none", Ownership: "discovered", RestartPolicy: "no", LogDriver: "json-file", Mounts: []Mount{}, NetworkIDs: []string{netID}},
 			demoContainer: {ID: demoContainer, Name: "demo-echo", State: "exited", Image: "demo/echo:1", ImageID: imageID, Health: "none", Ownership: "managed", RestartPolicy: "no", LogDriver: "json-file", Mounts: []Mount{{Type: "volume", Name: "demo-data", Destination: "/data", Writable: true}}, NetworkIDs: []string{netID}, eligible: true},
 			sentinel:      {ID: sentinel, Name: "external-sentinel", State: "running", Image: "demo/echo:1", ImageID: imageID, Health: "healthy", Ownership: "discovered", ComposeProject: "fixture", ComposeService: "sentinel", Mounts: []Mount{}, NetworkIDs: []string{netID}, RestartPolicy: "unless-stopped", LogDriver: "json-file"},
 			self:          {ID: self, Name: "infralite", State: "running", Image: "demo/echo:1", ImageID: imageID, Health: "none", Ownership: "self", Mounts: []Mount{}, NetworkIDs: []string{}},

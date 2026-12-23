@@ -108,3 +108,40 @@ return 409 for that copy. Retention removes the catalog entry when neither copy 
   without payloads. Cancellation remains queued-only. The optional webhook
   sends terminal state and opaque job ID; it is not a durable external queue.
 
+## Phase 7 planned contracts
+
+Extend the existing API incrementally with each [milestone](phases/07.md). Keep existing clients compatible and update OpenAPI and typed callers together.
+
+- Overview retains nullable measurements. Add scope, source, sample time, freshness and safe reason codes. Use bytes, seconds and percent with explicit labels. Compute rates only across valid increasing timestamps and nondecreasing counters. Distinguish zero from missing or warming up.
+- Inventory reports allowed actions and denial reasons per immutable target. Recheck permissions, identity and state on mutation. Bulk requests return per-target outcomes and job references. Existing destructive previews and confirmations still apply.
+- Integration tests return capability, authority, access mode and redacted remediation. Testing a connection does not save settings or claim ownership. Bind changes to the expected configuration revision. On drift require a fresh preview. Report apply and rollback outcomes independently.
+- Alerts have a stable target and condition, severity, observation times, acknowledgement and resolution. Persist only needed state through migrations. No raw secrets, full configuration dumps or arbitrary probe URLs in responses.
+
+Overview host includes source, sample (UTC), errors by field, swap and filesystems (used/total bytes), one-minute load. Snapshots older than 30 seconds lose all values.
+
+Overview history holds up to 60 host readings. Consumers list running container IDs with nullable point-in-time stats. A rotating sample covers up to six per ten seconds, expiring after one minute.
+
+Container summaries add status, ports and nullable usage. Bulk UI submits up to ten sequential existing actions using fresh detail revisions and separate idempotency keys. Compose removal denied at preview and execution.
+
+GET /proxy/routes reports authority, liveReadable, probeConfigured and target health. Selection is persisted in deployment environment. Private API inspection uses container loopback only. No API writes while persistence or exclusive authority is unverified.
+
+Observed simple proxies include upstream, even for a read-only single-file bind. Certificates use the configured private HTTPS origin and observed SNI only (12 hosts, two seconds total). Missing entries are unknown. API-only changes remain disabled.
+
+Projects include approvedRoot. POST /projects/import accepts preview:true without saving, returning observedRevision for confirmation. Legacy direct imports remain supported. Project actions accept an optional validated service for start, stop or restart.
+
+GET /issues lists 200 recent observations. POST /issues/{id}/acknowledge takes first (Unix seconds). CPU/RAM require three consecutive readings at 90%, filesystem threshold 90%. Caddy probe failures reflect actual route verification. Explicit local Caddy with configured HTTPS probe checks certificate expiry every five minutes (14 days). Failed jobs remain historical until acknowledged. No evidence of recovery is inferred from missing data.
+
+GET /proxy/targets lists eligible Caddy image candidates unless operator-selected. POST with id, expected (previous saved ID) and save false tests the installed binary. Save true pins the full ID for read-only inspection. Empty ID resets discovery. Operator selection overrides this setting.
+
+
+### Container actions and application runtime
+
+`GET /containers` applies `search`, `state`, `ownership` and `health` before cursor pagination. Container responses can include a `capabilities` map. An empty string permits an action at the observed state. A message explains a denial. Read the detail to refresh the revision and validate ownership before submitting.
+
+`POST /containers/{id}/adoption-preview` returns the live container summary and supported management levels. `/adopt` accepts `level` and `expectedRevision`, and `/release` accepts `expectedRevision`. Both use durable jobs and an idempotency key. Bulk actions accept up to ten distinct IDs with revisions at `POST /containers/bulk-actions` and return a job ID or reason per target.
+
+Application actions resolve the active deployment at `POST /apps/{id}/actions`. Use `/remove-preview` and `/remove` to preserve the application while removing its container. The preview binds the confirmation to actor, full ID and revision for two minutes. Caddy cleanup, where available, also requires the route confirmation and `removeRoutes`. Removing an application container retires the deployment, clears the active pointer and preserves desired configuration. `/delete-preview` and `/delete` are the separate application deletion workflow. Application reads include live `runtime` and current `containerId` when available.
+
+Imported Compose projects have a separate `/projects/{id}/remove-preview` and `/remove` workflow. The project job checks source, membership, project revision and the confirmed stopped container ID once more before removal. Applying the project can recreate the service. Container removal preserves the Compose file and routes.
+
+Applications can set `dockerHealth.path` and `dockerHealth.timeoutSeconds` to enable a repeated HTTP check on the container's loopback port. The image must provide `wget`. This check runs inside the workload and is distinct from the initial readiness check.

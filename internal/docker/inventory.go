@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -42,11 +43,21 @@ type Mount struct {
 	Type        string `json:"type"`
 	Name        string `json:"name,omitempty"`
 	Destination string `json:"destination"`
-	Writable    bool   `json:"writable"`
+	sourceID    string
+	Writable    bool `json:"writable"`
 }
 
 type Container struct {
+	Status         string   `json:"status,omitempty"`
+	Ports          []string `json:"ports,omitempty"`
+	Usage          *Stats   `json:"usage,omitempty"`
 	appID          string
+	deploymentID   string
+	AppID          string            `json:"appId,omitempty"`
+	ProjectID      string            `json:"projectId,omitempty"`
+	Capabilities   map[string]string `json:"capabilities,omitempty"`
+	StartedAt      string            `json:"startedAt,omitempty"`
+	composeOwned   bool
 	memorySwap     int64
 	CanRelease     bool     `json:"canRelease,omitempty"`
 	Revision       string   `json:"revision,omitempty"`
@@ -81,16 +92,22 @@ type Inventory interface {
 }
 
 type Service struct {
-	housekeeping Housekeeping
-	cleanupImage string
-	db           *sql.DB
-	lifecycle    Lifecycle
-	jobs         *platform.Jobs
-	auth         *platform.Auth
-	confirmKey   string
-	logSlots     chan struct{}
-	inventory    Inventory
-	mode         string
+	samples               sampler
+	lastConnection        time.Time
+	appControl            OwnedControl
+	composeControl        OwnedControl
+	containerRoutes       func(context.Context, Container) ([]ContainerRoute, error)
+	removeContainerRoutes func(context.Context, Container, platform.Job, []ContainerRoute) error
+	housekeeping          Housekeeping
+	cleanupImage          string
+	db                    *sql.DB
+	lifecycle             Lifecycle
+	jobs                  *platform.Jobs
+	auth                  *platform.Auth
+	confirmKey            string
+	logSlots              chan struct{}
+	inventory             Inventory
+	mode                  string
 }
 
 func NewService(inventory Inventory, mode string) *Service {
@@ -98,7 +115,30 @@ func NewService(inventory Inventory, mode string) *Service {
 }
 
 func (s *Service) Register(r chi.Router) {
-	r.Get("/containers", list(s.listContainers))
+	r.Get("/containers", func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		list(func(ctx context.Context) ([]Container, error) {
+			items, err := s.listContainers(ctx)
+			filtered := items[:0]
+			search := strings.ToLower(strings.TrimSpace(query.Get("search")))
+			for _, c := range items {
+				if search != "" && !strings.Contains(strings.ToLower(strings.Join([]string{c.Name, c.Image, c.ID, c.ComposeProject}, " ")), search) {
+					continue
+				}
+				if value := query.Get("state"); value != "" && value != c.State {
+					continue
+				}
+				if value := query.Get("ownership"); value != "" && value != c.Ownership {
+					continue
+				}
+				if value := query.Get("health"); value != "" && value != c.Health {
+					continue
+				}
+				filtered = append(filtered, c)
+			}
+			return filtered, err
+		})(w, r)
+	})
 	r.Get("/containers/{id}", s.containerDetail)
 	r.Get("/images", list(s.inventory.Images))
 	r.Get("/volumes", list(s.inventory.Volumes))
@@ -162,6 +202,7 @@ func (s *Service) containerDetail(w http.ResponseWriter, r *http.Request) {
 		problem(w, r, ErrMissing)
 		return
 	}
+	item.Capabilities = s.capabilities(ctx, item, true)
 	platform.JSON(w, 200, item)
 }
 
@@ -171,6 +212,8 @@ func problem(w http.ResponseWriter, r *http.Request, err error) {
 		platform.Problem(w, r, 404, "resource_not_found", "The Docker resource no longer exists.")
 	case errors.Is(err, platform.ErrJobConflict):
 		platform.Problem(w, r, 409, "job_conflict", "The target or idempotency key is busy. Refresh before retrying.")
+	case errors.Is(err, ErrOwnership):
+		platform.Problem(w, r, 403, "ownership_check_failed", safeError(err))
 	case errors.Is(err, errForbidden):
 		platform.Problem(w, r, 403, "operation_forbidden", "This action is unavailable for the resource ownership.")
 	case errors.Is(err, errState):

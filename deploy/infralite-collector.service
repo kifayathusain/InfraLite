@@ -1,0 +1,19 @@
+[Unit]
+Description=InfraLite Linux host metrics
+Before=docker.service
+
+[Service]
+ExecStart=/usr/local/bin/infralite-collector
+DynamicUser=yes
+RuntimeDirectory=infralite-host
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+UMask=0022
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

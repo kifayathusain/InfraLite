@@ -29,6 +29,7 @@ type Service struct {
 	db        *sql.DB
 	jobs      *platform.Jobs
 	inventory Inventory
+	routes    func(context.Context, docker.Container) ([]docker.ContainerRoute, error)
 	runner    Runner
 	root      string
 }
@@ -43,6 +44,10 @@ func New(db *sql.DB, jobs *platform.Jobs, inventory Inventory, runner Runner, ro
 		}
 	}
 	return s
+}
+
+func (s *Service) ContainerRoutes(read func(context.Context, docker.Container) ([]docker.ContainerRoute, error)) {
+	s.routes = read
 }
 
 type Project struct {
@@ -101,6 +106,8 @@ func (s *Service) Register(r chi.Router) {
 	r.Patch("/projects/{id}", s.update)
 	r.Post("/projects/{id}/refresh", s.refresh)
 	r.Post("/projects/{id}/actions", s.action)
+	r.Post("/projects/{id}/remove-preview", s.previewContainerRemoval)
+	r.Post("/projects/{id}/remove", s.removeContainer)
 }
 func (s *Service) groups(ctx context.Context) (map[string][]ContainerView, error) {
 	items, err := s.inventory.Containers(ctx)
@@ -110,7 +117,7 @@ func (s *Service) groups(ctx context.Context) (map[string][]ContainerView, error
 	groups := map[string][]ContainerView{}
 	for _, item := range items {
 		if item.ComposeProject != "" {
-			groups[item.ComposeProject] = append(groups[item.ComposeProject], ContainerView{ID: item.ID, Name: item.Name, Service: item.ComposeService, State: item.State, Protected: item.Ownership == "self"})
+			groups[item.ComposeProject] = append(groups[item.ComposeProject], ContainerView{ID: item.ID, Name: item.Name, Service: item.ComposeService, State: item.State, Protected: item.Ownership == "self" || item.Ownership == "application"})
 		}
 	}
 	return groups, nil
@@ -196,7 +203,7 @@ func (s *Service) list(w http.ResponseWriter, r *http.Request) {
 	if end < len(all) {
 		next = all[end-1].Name
 	}
-	platform.JSON(w, 200, map[string]any{"items": all[start:end], "nextCursor": next, "composeAvailable": s.runner != nil && s.runner.Available(ctx), "rootConfigured": s.root != "", "inventoryAvailable": engineErr == nil})
+	platform.JSON(w, 200, map[string]any{"items": all[start:end], "nextCursor": next, "composeAvailable": s.runner != nil && s.runner.Available(ctx), "approvedRoot": s.root, "rootConfigured": s.root != "", "inventoryAvailable": engineErr == nil})
 }
 func views(contents spec) []ServiceView {
 	output := make([]ServiceView, 0, len(contents.Services))
@@ -239,9 +246,11 @@ func (s *Service) preview(w http.ResponseWriter, r *http.Request) {
 }
 
 type createInput struct {
-	Name   string `json:"name"`
-	Source string `json:"source,omitempty"`
-	Config string `json:"config,omitempty"`
+	Preview  bool   `json:"preview,omitempty"`
+	Observed string `json:"observedRevision,omitempty"`
+	Name     string `json:"name"`
+	Source   string `json:"source,omitempty"`
+	Config   string `json:"config,omitempty"`
 }
 
 func (s *Service) create(w http.ResponseWriter, r *http.Request)        { s.save(w, r, true) }
@@ -255,7 +264,7 @@ func (s *Service) save(w http.ResponseWriter, r *http.Request, created bool) {
 	if !platform.Decode(w, r, &in) {
 		return
 	}
-	if !validName.MatchString(in.Name) || s.root == "" {
+	if created && (in.Preview || in.Observed != "") || !validName.MatchString(in.Name) || s.root == "" {
 		problem(w, r, ErrInvalid)
 		return
 	}
@@ -311,6 +320,22 @@ func (s *Service) save(w http.ResponseWriter, r *http.Request, created bool) {
 		return
 	}
 	p.Source, p.Containers, p.Services = source, grp, views(d.spec)
+	if !created {
+		observed := s.observed(stored{Project: Project{ID: in.Name + "/" + source}}, d.fingerprint, grp)
+		if in.Preview {
+			p.ID = ""
+			p.Ownership = "external"
+			platform.JSON(w, 200, struct {
+				Project
+				Observed string `json:"observedRevision"`
+			}{p.Project, observed})
+			return
+		}
+		if in.Observed != "" && in.Observed != observed {
+			problem(w, r, ErrDrift)
+			return
+		}
+	}
 	encoded, _ := json.Marshal(ids(grp))
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -342,6 +367,7 @@ func matches(spec spec, items []ContainerView) error {
 }
 
 type actionInput struct {
+	Service  string `json:"service,omitempty"`
 	Action   string `json:"action"`
 	Revision int    `json:"expectedRevision"`
 }
@@ -376,6 +402,9 @@ func (s *Service) Execute(parent context.Context, job platform.Job) platform.Job
 	defer cancel()
 	s.mutations.Lock()
 	defer s.mutations.Unlock()
+	if job.Operation == "compose.remove" {
+		return s.executeContainerRemoval(ctx, job)
+	}
 	var in actionInput
 	if json.Unmarshal(job.Payload, &in) != nil {
 		return platform.JobResult{State: "failed", Message: "Invalid Compose request."}
@@ -400,7 +429,17 @@ func (s *Service) Execute(parent context.Context, job platform.Job) platform.Job
 		return platform.JobResult{State: "failed", Message: "The effective configuration could not be prepared."}
 	}
 	s.jobs.Progress(ctx, job.ID, "Applying the validated Compose configuration.")
-	if err = s.runner.Apply(ctx, p.Name, filepath.Dir(d.file), in.Action, data); err != nil {
+	if in.Service != "" {
+		cli, ok := s.runner.(*CLI)
+		_, exists := d.spec.Services[in.Service]
+		if !ok || !exists || !validName.MatchString(in.Service) || in.Action == "up" {
+			return platform.JobResult{State: "failed", Message: "Invalid service operation."}
+		}
+		err = cli.apply(ctx, p.Name, filepath.Dir(d.file), in.Action, in.Service, data)
+	} else {
+		err = s.runner.Apply(ctx, p.Name, filepath.Dir(d.file), in.Action, data)
+	}
+	if err != nil {
 		return platform.JobResult{State: "needs_review", Message: "Compose did not confirm the operation. Inspect the project before retrying."}
 	}
 	groups, err = s.groups(ctx)
@@ -424,9 +463,9 @@ func problem(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, ErrInvalid):
 		platform.Problem(w, r, 422, "unsafe_compose", "Use a supported Compose file inside the configured project root.")
-	case errors.Is(err, ErrDrift):
+	case errors.Is(err, ErrDrift), errors.Is(err, docker.ErrConflict):
 		platform.Problem(w, r, 409, "project_drift", "The Compose source or project identities changed. Review the preview.")
-	case errors.Is(err, ErrNotFound):
+	case errors.Is(err, ErrNotFound), errors.Is(err, docker.ErrMissing):
 		platform.Problem(w, r, 404, "project_not_found", "The project is not imported.")
 	default:
 		platform.Problem(w, r, 503, "compose_unavailable", "Compose or the local Docker inventory is unavailable.")

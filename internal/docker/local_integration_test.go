@@ -135,9 +135,19 @@ func TestLocalDockerFixture(t *testing.T) {
 	if err != nil || original.Ownership != "discovered" {
 		t.Fatalf("sentinel: %+v %v", original, err)
 	}
-	workload := createContainer("workload", used, true, "sh", "-c", "printf preserved > /fixture/marker; echo fixture-running; exec sleep 120")
-	change(workload, "enable-management")
+	workload := createContainer("workload", used, false, "sh", "-c", "printf preserved > /fixture/marker; echo fixture-running; exec sleep 120")
+	change(workload, "enable-control")
 	change(workload, "start")
+	change(workload, "stop")
+	change(workload, "start")
+	change(workload, "restart")
+	change(workload, "enable-management")
+	change(workload, "release-control")
+	released, err := s.current(ctx, workload)
+	if err != nil || released.State != "running" || released.Ownership != "discovered" {
+		t.Fatal("release changed runtime or kept management", err)
+	}
+	change(workload, "enable-management")
 	inventory, err := engine.Containers(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -162,7 +172,7 @@ func TestLocalDockerFixture(t *testing.T) {
 	memory, cpus := int64(64<<20), int64(100_000_000)
 	update := execute(workload, "container.update", Change{Action: "update", ExpectedRevision: fixture.Revision, RestartPolicy: &restart, MemoryBytes: &memory, NanoCPUs: &cpus})
 	if update.State != "succeeded" {
-		t.Fatalf("resource update: %+v", update)
+		t.Fatalf("resource update: %+v, ownership %s, restart policy %q", update, fixture.Ownership, fixture.RestartPolicy)
 	}
 	fixture, err = s.current(ctx, workload)
 	if err != nil || fixture.Ownership != "managed" || fixture.RestartPolicy != restart || fixture.MemoryBytes != memory || fixture.NanoCPUs != cpus {
@@ -460,5 +470,76 @@ func TestLocalDockerNetworkAndImageCleanup(t *testing.T) {
 	}
 	if _, err = engine.Image(ctx, image.ID); err != nil {
 		t.Fatalf("fixture's unrelated image changed: %v", err)
+	}
+}
+
+func TestLocalHTTPHealthCheck(t *testing.T) {
+	socket := os.Getenv("INFRALITE_TEST_DOCKER_SOCKET")
+	imageRef := os.Getenv("INFRALITE_TEST_HTTP_IMAGE")
+	if socket == "" || imageRef == "" {
+		t.Skip("set the isolated Docker socket and a preloaded HTTP fixture image with wget")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 65*time.Second)
+	defer cancel()
+	engine, err := NewEngine(socket, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	image, err := engine.Image(ctx, imageRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := platform.RandomToken()
+	label := "io.infralite.health-fixture"
+	network, err := engine.client.NetworkCreate(ctx, "infralite-health-"+run[:12], client.NetworkCreateOptions{Driver: "bridge", Labels: map[string]string{label: run}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := WorkloadIdentity{AppID: run, DeploymentID: platform.RandomToken()}
+	defer func() {
+		cleanup, release := context.WithTimeout(context.Background(), 25*time.Second)
+		defer release()
+		if identity.ContainerID != "" {
+			if err := engine.ChangeWorkload(cleanup, identity, "stop"); err != nil {
+				t.Error(err)
+			}
+			if err := engine.ChangeWorkload(cleanup, identity, "remove"); err != nil {
+				t.Error(err)
+			}
+		}
+		observed, err := engine.client.NetworkInspect(cleanup, network.ID, client.NetworkInspectOptions{})
+		if err != nil || observed.Network.ID != network.ID || observed.Network.Labels[label] != run {
+			t.Error("fixture network identity changed", err)
+			return
+		}
+		if _, err := engine.client.NetworkRemove(cleanup, network.ID, client.NetworkRemoveOptions{}); err != nil {
+			t.Error(err)
+		}
+	}()
+	identity.ContainerID, err = engine.CreateWorkload(ctx, Workload{AppID: run, DeploymentID: identity.DeploymentID,
+		Name: "infralite-health-" + run[:12], ImageID: image.ID, NetworkID: network.ID, InternalPort: 80,
+		RestartPolicy: "no", HealthPath: "/", HealthTimeout: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.ChangeWorkload(ctx, identity, "start"); err != nil {
+		t.Fatal(err)
+	}
+	timer := time.NewTicker(time.Second)
+	defer timer.Stop()
+	for {
+		c, err := engine.Container(ctx, identity.ContainerID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.Health == "healthy" {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("configured health check did not become healthy, last state: %s", c.Health)
+		case <-timer.C:
+		}
 	}
 }

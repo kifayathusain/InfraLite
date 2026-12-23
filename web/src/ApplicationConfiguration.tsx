@@ -47,7 +47,7 @@ export function ApplicationConfiguration({ app, csrf }: { app: AppRecord; csrf: 
       networkId, env: variables, mounts, domains: domainSettings(data),
       internalPort: Number(data.get('port')), loopbackPort: Number(data.get('hostPort')),
       memoryBytes: Number(data.get('memory')) * 2 ** 20, nanoCpus: Math.round(Number(data.get('cpu')) * 1e9),
-      restartPolicy: String(data.get('restart')), health: { path: String(data.get('health')), timeoutSeconds: Number(data.get('timeout')) },
+      restartPolicy: String(data.get('restart')), dockerHealth: data.get('dockerHealth') ? { path: String(data.get('dockerHealth')), timeoutSeconds: Number(data.get('dockerHealthTimeout')) || 5 } : undefined, health: { path: String(data.get('health')), timeoutSeconds: Number(data.get('timeout')) },
     }
     void run(async () => {
       setReview(await api<Review>(path + '/config-preview', mutation(csrf, 'POST', { expectedRevision: app.revision, config: next })))
@@ -108,6 +108,8 @@ export function ApplicationConfiguration({ app, csrf }: { app: AppRecord; csrf: 
       <label>Restart policy<select name="restart" defaultValue={app.config.restartPolicy}><option value="no">No automatic restart</option><option value="unless-stopped">Unless stopped</option><option value="always">Always</option><option value="on-failure">On failure</option></select></label>
       <label>CPU cores<input name="cpu" type="number" step="0.01" min="0" max="256" defaultValue={app.config.nanoCpus ? app.config.nanoCpus / 1e9 : ''} /></label>
       <label>Memory MiB<input name="memory" type="number" min="6" max="1048576" defaultValue={app.config.memoryBytes ? app.config.memoryBytes / (2 ** 20) : ''} /></label>
+      <label>Optional Docker health path (requires wget)<input name="dockerHealth" defaultValue={app.config.dockerHealth?.path} /></label>
+      <label>Docker health timeout in seconds<input name="dockerHealthTimeout" type="number" min="1" max="30" defaultValue={app.config.dockerHealth?.timeoutSeconds || 5} /></label>
       <label>Optional readiness path<input name="health" defaultValue={app.config.health.path} /></label>
       <label>Readiness timeout in seconds<input name="timeout" type="number" min="1" max="60" defaultValue={app.config.health.timeoutSeconds || 10} /></label>
       <ApplicationDomains domains={app.config.domains} />

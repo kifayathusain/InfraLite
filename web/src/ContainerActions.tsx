@@ -6,9 +6,9 @@ import { bytes, LoadError } from './display'
 
 export type JobAccepted = { jobId: string; state: string }
 type Job = { state: string; message: string }
-type Preview = { confirmation: string; expectedRevision: string; name: string; id: string; loss: string; mounts: Container['mounts'] }
+type Preview = { confirmation: string; expectedRevision: string; name: string; id: string; loss: string; image: string; state: string; ports?: string[]; appId?: string; routes?: { domain: string; removable: boolean }[]; routesAvailable?: boolean; routeConfirmation?: string; mounts: Container['mounts'] }
 
-export function JobStatus({ id, invalidate }: { id: string; invalidate: () => void }) {
+export function JobStatus({ id, invalidate, onSuccess }: { id: string; invalidate: () => void; onSuccess?: () => void }) {
   const query = useQuery({
     queryKey: ['job', id], queryFn: ({ signal }) => api<Job>('/jobs/' + id, { signal }),
     refetchInterval: q => !q.state.data || ['queued', 'running'].includes(q.state.data.state) ? 750 : false,
@@ -20,20 +20,36 @@ export function JobStatus({ id, invalidate }: { id: string; invalidate: () => vo
     if (handled.current !== id && state && !['queued', 'running'].includes(state)) {
       handled.current = id
       invalidate()
+      if (state === "succeeded") onSuccess?.()
     }
-  }, [id, state, invalidate])
+  }, [id, state, invalidate, onSuccess])
   if (query.isError) return <LoadError error={query.error} retry={() => void query.refetch()} />
   return <p role="status">{state?.replaceAll('_', ' ') ?? 'Queued'}{query.data?.message ? ' · ' + query.data.message : ''}</p>
 }
 
-export function ContainerActions({ container: c, csrf }: { container: Container; csrf: string }) {
+export function invalidateContainerViews(client: ReturnType<typeof useQueryClient>) {
+  for (const scope of ['container', 'inventory', 'overview', 'applications', 'application', 'deployments']) {
+    void client.invalidateQueries({ queryKey: [scope] })
+  }
+}
+
+export function ContainerActions({ container: c, csrf, appId }: { container: Container; csrf: string; appId?: string }) {
   const client = useQueryClient()
   const [job, setJob] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [preview, setPreview] = useState<Preview>()
   const [name, setName] = useState('')
-  const [stopped, setStopped] = useState(false)
+  const [removeRoutes, setRemoveRoutes] = useState(false)
+  const [finished, setFinished] = useState(false)
+  const [adoption, setAdoption] = useState<{ container: Container; levels: Record<string, string[]> }>()
+  const [level, setLevel] = useState('operator-controlled')
+  const dialog = useRef<HTMLDialogElement>(null)
+  const pending = busy || (!!job && !finished)
+  useEffect(() => {
+    if (adoption || preview) dialog.current?.showModal()
+    else dialog.current?.close()
+  }, [adoption, preview])
   const [network, setNetwork] = useState('')
   const networks = useQuery({
     queryKey: ['container-networks'],
@@ -42,16 +58,20 @@ export function ContainerActions({ container: c, csrf }: { container: Container;
   })
   const path = '/containers/' + c.id
   const headers = { 'X-CSRF-Token': csrf }
+  const ownerPath = appId ? '/apps/' + appId : path
   async function action(action: string, options: Record<string, unknown> = {}) {
+    if (pending) return
     setBusy(true)
     setError('')
     try {
-      const result = await api<JobAccepted>(path + '/actions', {
+      const endpoint = action === 'adopt' ? path + '/adopt' : action === 'release-control' ? path + '/release' : ownerPath + (appId && action === 'remove' ? '/remove' : '/actions')
+      const result = await api<JobAccepted>(endpoint, {
         method: 'POST', headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() },
-        body: JSON.stringify({ action, expectedRevision: c.revision, ...options }),
+        body: JSON.stringify({ ...(!['adopt', 'release-control'].includes(action) && { action }), expectedRevision: c.revision, ...options }),
       })
       setJob(result.jobId)
-      setStopped(false)
+      setFinished(false)
+      setAdoption(undefined)
       setPreview(undefined)
       setName('')
     } catch (failure) {
@@ -62,7 +82,7 @@ export function ContainerActions({ container: c, csrf }: { container: Container;
   async function prepareRemove() {
     setBusy(true)
     setError('')
-    try { setPreview(await api<Preview>(path + '/remove-preview', { method: 'POST', headers })) }
+    try { setRemoveRoutes(false); setPreview(await api<Preview>(ownerPath + '/remove-preview', { method: 'POST', headers })) }
     catch (failure) { setError(errorMessage(failure)) }
     finally { setBusy(false) }
   }
@@ -79,25 +99,33 @@ export function ContainerActions({ container: c, csrf }: { container: Container;
       nanoCpus: cpu ? Math.round(Number(cpu) * 10 ** 9) : undefined,
     })
   }
-  if (c.ownership === 'self') return <p>This container runs InfraLite. Lifecycle controls are disabled.</p>
-  const controlled = ['managed', 'operator-controlled'].includes(c.ownership)
-  const removable = c.ownership === 'managed' && ['exited', 'created', 'dead'].includes(c.state)
-  return <section className="panel activity">
+  async function prepareAdoption() {
+    setBusy(true)
+    setError('')
+    try {
+      const result = await api<NonNullable<typeof adoption>>(path + '/adoption-preview', { method: 'POST', headers })
+      setLevel('')
+      setAdoption(result)
+    } catch (failure) { setError(errorMessage(failure)) }
+    finally { setBusy(false) }
+  }
+  const labels: Record<string, string> = { start: 'Start', stop: 'Stop', restart: 'Restart', pause: 'Pause', resume: 'Resume' }
+  const runtime = c.state === 'running' ? ['stop', 'restart', 'pause'] : c.state === 'paused' ? ['resume'] : ['start']
+  return <section className="activity">
     <h2>Lifecycle</h2>
     <div className="controls">
-      {c.ownership === 'discovered' && <button disabled={busy} onClick={() => void action('enable-control')}>Enable lifecycle control</button>}
-      {c.canManage && ['discovered', 'operator-controlled'].includes(c.ownership) && <button disabled={busy} onClick={() => void action('enable-management')}>Manage this container</button>}
-      {c.ownership === 'drifted' && <button disabled={busy || !c.canManage} onClick={() => void action('refresh-baseline')}>Accept current settings as baseline</button>}
-      {controlled && ['exited', 'created'].includes(c.state) && <button disabled={busy || !stopped && !!job} onClick={() => void action('start')}>Start</button>}
-      {controlled && c.state === 'running' && <>
-        <button disabled={busy || !stopped && !!job} onClick={() => void action('stop')}>Stop</button>
-        <button disabled={busy || !stopped && !!job} onClick={() => void action('pause')}>Pause</button>
-        <button disabled={busy || !stopped && !!job} onClick={() => void action('restart')}>Restart</button>
-      </>}
-      {controlled && c.state === 'paused' && <button disabled={busy || !stopped && !!job} onClick={() => void action('resume')}>Resume</button>}
-      {removable && <button className="danger" disabled={busy} onClick={() => void prepareRemove()}>Preview removal</button>}
-      {c.canRelease && <button disabled={busy} onClick={() => void action('release-control')}>Release control</button>}
+      {runtime.map(operation => {
+        const reason = c.capabilities?.[operation] ?? 'Lifecycle permission is unavailable.'
+        return <button key={operation} aria-disabled={pending || !!reason} title={reason || labels[operation]} onClick={() => { if (!reason) void action(operation) }}>{labels[operation]}</button>
+      })}
+      {c.canManage && ['discovered', 'operator-controlled'].includes(c.ownership) && <button disabled={pending} onClick={() => void prepareAdoption()}>Manage ownership</button>}
+      {c.ownership === 'drifted' && <button disabled={pending || !c.canManage} onClick={() => void action('refresh-baseline')}>Accept current settings as baseline</button>}
+      <button className="danger" aria-disabled={pending || c.capabilities?.remove !== ''} title={c.capabilities?.remove || 'Preview removal'} onClick={() => { if (!pending && c.capabilities?.remove === '') void prepareRemove() }}>Preview removal</button>
+      {c.canRelease && <button disabled={pending} onClick={() => void action('release-control')}>Release control</button>}
     </div>
+    {c.appId && !appId && <p><a href={'/apps/' + c.appId}>Open application configuration</a></p>}
+    {c.composeProject && <p><a href={c.projectId ? '/projects/' + c.projectId : '/projects'}>Open Compose project</a></p>}
+    {c.capabilities?.[runtime[0]] && <p>{c.capabilities[runtime[0]]}</p>}
     {c.ownership === 'managed' && ['created', 'exited', 'running'].includes(c.state) && <details>
       <summary>Restart and resource settings</summary>
       <form onSubmit={update} className="settings-form">
@@ -108,7 +136,7 @@ export function ContainerActions({ container: c, csrf }: { container: Container;
         <label>On-failure retry limit<input name="retries" type="number" min="0" max="100" defaultValue={c.restartRetries ?? 0} /></label>
         <label>Memory limit in MiB<input name="memory" type="number" min="6" placeholder={c.memoryBytes ? String(c.memoryBytes / 2 ** 20) : 'Keep current'} /></label>
         <label>CPU limit in cores<input name="cpu" type="number" min=".01" max="256" step=".01" placeholder={c.nanoCpus ? String(c.nanoCpus / 10 ** 9) : 'Keep current'} /></label>
-        <button disabled={busy}>Apply settings</button>
+        <button disabled={pending}>Apply settings</button>
       </form>
     </details>}
     {c.ownership === 'managed' && c.canManage && !c.composeProject && <details>
@@ -124,25 +152,51 @@ export function ContainerActions({ container: c, csrf }: { container: Container;
           {networks.data.items.filter(item => item.driver === 'bridge' && item.name !== 'bridge').map(item =>
             <option key={item.id} value={item.id}>{item.name}{c.networkIds.includes(item.id) ? ' (connected)' : ''}</option>)}
         </select></label>
-        <button disabled={busy || !network}>{c.networkIds.includes(network) ? 'Disconnect network' : 'Connect network'}</button>
+        <button disabled={pending || !network}>{c.networkIds.includes(network) ? 'Disconnect network' : 'Connect network'}</button>
       </form>}
     </details>}
-    {preview && <form className="settings-form" aria-label="Confirm removal" onSubmit={e => {
-      e.preventDefault()
-      void action('remove', { confirmation: preview.confirmation, expectedRevision: preview.expectedRevision, confirmName: name })
-    }}>
-      <h3>Remove {preview.name}</h3><p>{preview.loss}</p><p><code>{preview.id}</code></p>
-      <ul>{preview.mounts.map(m => <li key={m.destination}>{m.name || m.type} · {m.destination}</li>)}</ul>
-      <label>Type {preview.name} to confirm<input value={name} onChange={e => setName(e.target.value)} required /></label>
-      <div className="controls"><button className="danger" disabled={busy || name !== preview.name}>Remove container</button>
-        <button type="button" onClick={() => setPreview(undefined)}>Cancel</button></div>
-    </form>}
-    {error && <p role="alert">{error}</p>}
+    <dialog ref={dialog} aria-label={preview ? 'Confirm removal' : 'Adoption preview'} onClose={() => { setAdoption(undefined); setPreview(undefined); setName('') }}>
+      {adoption && <form className="settings-form" onSubmit={e => {
+        e.preventDefault()
+        void action('adopt', { level, expectedRevision: adoption.container.revision })
+      }}>
+        <h3>Manage {adoption.container.name}</h3>
+        <p><code>{adoption.container.id}</code></p>
+        <p>{adoption.container.image}</p>
+        <p>Networks {adoption.container.networkIds.join(', ') || 'None'}</p>
+        <p>Published ports {adoption.container.ports?.join(', ') || 'None'}</p>
+        <ul>{adoption.container.mounts?.map(m => <li key={m.destination}>{m.name || m.type} · {m.destination}</li>)}</ul>
+        <label>Management level<select value={level} onChange={e => setLevel(e.target.value)} required>
+          <option value="">Choose permissions</option>
+          {c.ownership === 'discovered' && <option value="operator-controlled">Lifecycle controlled</option>}
+          <option value="managed">Fully managed</option>
+        </select></label>
+        {level && <p>Allowed operations {adoption.levels[level]?.join(', ')}</p>}
+        <div className="controls"><button disabled={pending || !level}>Confirm adoption</button><button type="button" onClick={() => setAdoption(undefined)}>Cancel</button></div>
+      </form>}
+      {preview && <form className="settings-form" onSubmit={e => {
+        e.preventDefault()
+        void action('remove', { confirmation: preview.confirmation, expectedRevision: preview.expectedRevision, confirmName: name, removeRoutes, routeConfirmation: removeRoutes ? preview.routeConfirmation : undefined })
+      }}>
+        <h3>Remove {preview.name}</h3><p>{preview.loss}</p><p><code>{preview.id}</code></p>
+        <p>{preview.image} · {preview.state}</p>
+        {preview.appId && <p>Application configuration and deployment history will be preserved.</p>}
+        <p>Published ports {preview.ports?.join(', ') || 'None'}</p>
+        {preview.routes?.length ? <ul aria-label="Associated Caddy routes">{preview.routes.map(route => <li key={route.domain}>{route.domain} · {route.removable ? 'InfraLite managed' : 'Preserved'}</li>)}</ul> : null}
+        {preview.routesAvailable && !preview.routes?.length && <p>No associated Caddy routes were found.</p>}
+        {preview.routesAvailable === false && <p>Caddy association could not be checked. Routes will be preserved.</p>}
+        {preview.routeConfirmation && <label><input type="checkbox" checked={removeRoutes} onChange={e => setRemoveRoutes(e.target.checked)} /> Remove the associated InfraLite-managed Caddy routes</label>}
+        <ul>{preview.mounts?.map(m => <li key={m.destination}>{m.name || m.type} · {m.destination}</li>)}</ul>
+        <label>Type {preview.name} to confirm<input value={name} onChange={e => setName(e.target.value)} required /></label>
+        <div className="controls"><button className="danger" disabled={pending || name !== preview.name}>{preview.state === 'running' ? 'Stop and remove' : 'Remove container'}</button>
+          <button type="button" onClick={() => setPreview(undefined)}>Cancel</button></div>
+      </form>}
+      {(preview || adoption) && error && <p role="alert">{error}</p>}
+    </dialog>
+    {error && !preview && !adoption && <p role="alert">{error}</p>}
     {job && <JobStatus id={job} invalidate={() => {
-      setStopped(true)
-      void client.invalidateQueries({ queryKey: ['container', c.id] })
-      void client.invalidateQueries({ queryKey: ['inventory'] })
-      void client.invalidateQueries({ queryKey: ['overview'] })
+      invalidateContainerViews(client)
+      setFinished(true)
     }} />}
   </section>
 }

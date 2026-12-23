@@ -72,6 +72,13 @@ func TestComposeImportAndDrift(t *testing.T) {
 	if !strings.Contains(before.Body.String(), `"ownership":"discovered"`) {
 		t.Fatalf("discovery %s", before.Body)
 	}
+	check := call(http.MethodPost, "/projects/import", `{"name":"example","source":"compose.yaml","preview":true}`)
+	if check.Code != 200 || !strings.Contains(check.Body.String(), "observedRevision") || strings.Contains(check.Body.String(), "fixture-private-value") {
+		t.Fatal(check.Body)
+	}
+	if call(http.MethodPost, "/projects/import", `{"name":"example","source":"compose.yaml","observedRevision":"stale"}`).Code != 409 {
+		t.Fatal("accepted stale import")
+	}
 	added := call(http.MethodPost, "/projects/import", `{"name":"example","source":"compose.yaml"}`)
 	var p Project
 	if added.Code != 201 || json.Unmarshal(added.Body.Bytes(), &p) != nil || len(p.Services) != 2 || strings.Contains(added.Body.String(), "fixture-private-value") {

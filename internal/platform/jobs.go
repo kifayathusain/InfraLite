@@ -144,6 +144,11 @@ func (j *Jobs) transition(ctx context.Context, id, expected, state, message stri
 		return ErrJobConflict
 	}
 	now := time.Now().UTC()
+	if state == "failed" || state == "needs_review" {
+		if _, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO issues(condition,target,evidence,first_seen,last_seen) VALUES('Job',?,?,?,?)", id, job.Operation+" "+state, now.Unix(), now.Unix()); err != nil {
+			return err
+		}
+	}
 	if _, err = tx.ExecContext(ctx, "UPDATE jobs SET state=?,message=?,updated_at=? WHERE id=?", state, message, now.Unix(), id); err != nil {
 		return err
 	}

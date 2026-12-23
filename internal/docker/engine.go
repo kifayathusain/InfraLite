@@ -3,6 +3,7 @@ package docker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"sort"
 	"strings"
@@ -56,6 +57,7 @@ func (e *Engine) identity(item *Container, labels map[string]string) {
 	if labels[selfLabel] == "true" || (len(e.self) >= 12 && strings.HasPrefix(item.ID, e.self)) || (e.self != "" && item.Name == e.self) {
 		item.Ownership = "self"
 	}
+	item.composeOwned = labels["com.docker.compose.project"] != "" || labels["com.docker.compose.service"] != ""
 	if value := labels["com.docker.compose.project"]; composeLabel.MatchString(value) {
 		item.ComposeProject = value
 	}
@@ -63,8 +65,12 @@ func (e *Engine) identity(item *Container, labels map[string]string) {
 		item.ComposeService = value
 	}
 	item.eligible = labels[eligibleLabel] == "true"
-	if labels[appLabel] != "" && labels[deploymentLabel] != "" && item.Ownership != "self" {
+	if (labels[appLabel] != "" || labels[deploymentLabel] != "") && item.Ownership != "self" {
 		item.Ownership = "application"
+		item.appID, item.deploymentID = labels[appLabel], labels[deploymentLabel]
+		if containerID.MatchString(item.appID) {
+			item.AppID = item.appID
+		}
 		item.eligible = false
 	}
 }
@@ -81,7 +87,11 @@ func networksOf(settings map[string]string) []string {
 func mountsOf(mounts []container.MountPoint) []Mount {
 	result := make([]Mount, 0, len(mounts))
 	for _, m := range mounts {
-		result = append(result, Mount{Type: string(m.Type), Name: m.Name, Destination: m.Destination, Writable: m.RW})
+		source := ""
+		if m.Type == "bind" {
+			source = digest(m.Source)
+		}
+		result = append(result, Mount{Type: string(m.Type), Name: m.Name, sourceID: source, Destination: m.Destination, Writable: m.RW})
 	}
 	return result
 }
@@ -97,6 +107,14 @@ func (e *Engine) Containers(ctx context.Context) ([]Container, error) {
 			name = strings.TrimPrefix(c.Names[0], "/")
 		}
 		item := Container{ID: c.ID, Name: name, Image: c.Image, ImageID: c.ImageID, State: string(c.State), Health: "none", Mounts: mountsOf(c.Mounts)}
+		item.Status = c.Status
+		for _, p := range c.Ports {
+			value := fmt.Sprintf("%d/%s", p.PrivatePort, p.Type)
+			if p.PublicPort != 0 {
+				value = fmt.Sprintf("%s:%d → %s", p.IP, p.PublicPort, value)
+			}
+			item.Ports = append(item.Ports, value)
+		}
 		for _, health := range []string{"healthy", "unhealthy", "starting"} {
 			if strings.Contains(c.Status, "("+health+")") || (health == "starting" && strings.Contains(c.Status, "(health: starting)")) {
 				item.Health = health
@@ -125,6 +143,7 @@ func (e *Engine) Container(ctx context.Context, id string) (Container, error) {
 	item := Container{ID: c.ID, Name: strings.TrimPrefix(c.Name, "/"), ImageID: c.Image, Health: "none", Mounts: mountsOf(c.Mounts)}
 	if c.State != nil {
 		item.State = string(c.State.Status)
+		item.StartedAt = c.State.StartedAt
 		if c.State.Health != nil {
 			item.Health = string(c.State.Health.Status)
 		}
@@ -141,6 +160,12 @@ func (e *Engine) Container(ctx context.Context, id string) (Container, error) {
 		item.memorySwap = c.HostConfig.MemorySwap
 		item.NanoCPUs = c.HostConfig.NanoCPUs
 		item.LogDriver = c.HostConfig.LogConfig.Type
+		for port, bindings := range c.HostConfig.PortBindings {
+			for _, binding := range bindings {
+				item.Ports = append(item.Ports, fmt.Sprintf("%s:%s → %s", binding.HostIP, binding.HostPort, port))
+			}
+		}
+		sort.Strings(item.Ports)
 	}
 	networks := map[string]string{}
 	if c.NetworkSettings != nil {
@@ -190,4 +215,12 @@ func (e *Engine) Volumes(ctx context.Context) ([]Item, error) {
 		result = append(result, Item{ID: v.Name, Name: v.Name, Driver: v.Driver, Created: v.CreatedAt})
 	}
 	return result, nil
+}
+
+func (e *Engine) Connection(ctx context.Context) (EngineConnection, error) {
+	info, err := e.client.ServerVersion(ctx, client.ServerVersionOptions{})
+	if err != nil {
+		return EngineConnection{}, engineErr(err)
+	}
+	return EngineConnection{Version: info.Version, OS: info.Os, Architecture: info.Arch}, nil
 }

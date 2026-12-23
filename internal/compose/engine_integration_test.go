@@ -2,7 +2,9 @@ package compose
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,7 +18,7 @@ import (
 
 func TestLocalComposePlugin(t *testing.T) {
 	socket := os.Getenv("INFRALITE_TEST_DOCKER_SOCKET")
-	if !strings.HasPrefix(socket, "/") {
+	if socket == "" {
 		t.Skip("requires an isolated local Linux daemon and Compose plugin")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
@@ -30,7 +32,11 @@ func TestLocalComposePlugin(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer engine.Close()
-	cli, err := client.New(client.WithHost("unix://" + socket))
+	host := socket
+	if strings.HasPrefix(socket, "/") {
+		host = "unix://" + socket
+	}
+	cli, err := client.New(client.WithHost(host))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +44,10 @@ func TestLocalComposePlugin(t *testing.T) {
 	run := "phase2-" + platform.RandomToken()[:12]
 	dir := t.TempDir()
 	source := filepath.Join(dir, "compose.yaml")
-	contents := strings.ReplaceAll(sourceFixture, `    ports: ["127.0.0.1:8080:80"]`+"\n", "")
+	contents := strings.ReplaceAll(strings.ReplaceAll(sourceFixture, `"60"`, `"120"`), `    ports: ["127.0.0.1:8080:80"]`+"\n", "")
+	if image := os.Getenv("INFRALITE_TEST_DOCKER_IMAGE"); image != "" {
+		contents = strings.ReplaceAll(contents, "alpine:3.23", image)
+	}
 	if err = os.WriteFile(source, []byte(contents), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -54,10 +63,6 @@ func TestLocalComposePlugin(t *testing.T) {
 	s := New(db, jobs, engine, runner, dir)
 	doc, err := s.load(run, "compose.yaml")
 	if err != nil {
-		t.Fatal(err)
-	}
-	id := platform.RandomToken()
-	if _, err = db.Exec("INSERT INTO projects VALUES(?,?,?,?,'[]',0,1)", id, run, "compose.yaml", doc.fingerprint); err != nil {
 		t.Fatal(err)
 	}
 	defer func() {
@@ -100,23 +105,66 @@ func TestLocalComposePlugin(t *testing.T) {
 			}
 		}
 	}()
+	effective, err := doc.spec.effective()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = runner.Apply(ctx, run, dir, "up", effective); err != nil {
+		t.Fatal(err)
+	}
+	groups, err := s.groups(ctx)
+	if err != nil || len(groups[run]) != 2 {
+		t.Fatalf("discover: %v %v", groups[run], err)
+	}
+	request := httptest.NewRequest("POST", "/projects/import", strings.NewReader(fmt.Sprintf(`{"name":%q,"source":"compose.yaml"}`, run)))
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	s.importProject(response, request)
+	var project Project
+	if response.Code != 201 || json.Unmarshal(response.Body.Bytes(), &project) != nil {
+		t.Fatalf("import %d: %s", response.Code, response.Body)
+	}
+	var target, other string
+	for _, c := range groups[run] {
+		if c.Service == "app" {
+			target = c.ID
+		} else {
+			other = c.ID
+		}
+	}
+	before, err := engine.Container(ctx, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"restart", "stop", "start", "remove"} {
+		c, err := engine.Container(ctx, target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		change := docker.Change{Action: action}
+		err = s.ControlContainer(ctx, c, action, func() error { return engine.Change(ctx, target, change) })
+		if action == "remove" {
+			if err == nil {
+				t.Fatal("removed a Compose workload directly")
+			}
+		} else if err != nil {
+			t.Fatal(action, err)
+		}
+	}
+	after, err := engine.Container(ctx, other)
+	if err != nil || before.State != after.State || before.StartedAt != after.StartedAt {
+		t.Fatal("unrelated Compose service changed", err)
+	}
 	execute := func(action string, revision int) platform.JobResult {
-		return s.Execute(ctx, platform.Job{Target: "compose:" + id, Payload: []byte(fmt.Sprintf(`{"action":%q,"expectedRevision":%d}`, action, revision))})
-	}
-	if result := execute("up", 1); result.State != "succeeded" {
-		t.Fatal(result)
-	}
-	group, err := s.groups(ctx)
-	if err != nil || len(group[run]) != 2 {
-		t.Fatalf("two services expected, got %v %v", group[run], err)
+		return s.Execute(ctx, platform.Job{Target: "compose:" + project.ID, Payload: []byte(fmt.Sprintf(`{"action":%q,"expectedRevision":%d}`, action, revision))})
 	}
 	if err = os.WriteFile(filepath.Join(dir, "app.env"), []byte("FIXTURE=external-change"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if result := execute("stop", 2); result.State != "failed" {
+	if result := execute("stop", 1); result.State != "failed" {
 		t.Fatal("external edit was not detected", result)
 	}
-	group, err = s.groups(ctx)
+	group, err := s.groups(ctx)
 	if err != nil || len(group[run]) != 2 {
 		t.Fatal("fixture changed unexpectedly", err)
 	}
@@ -125,4 +173,29 @@ func TestLocalComposePlugin(t *testing.T) {
 			t.Fatal("stale action stopped a fixture", item)
 		}
 	}
+	if err := os.WriteFile(filepath.Join(dir, "app.env"), []byte("FIXTURE=first"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.Change(ctx, target, docker.Change{Action: "stop"}); err != nil {
+		t.Fatal(err)
+	}
+	input := removeContainerInput{ID: target, Revision: project.Revision}
+	_, plan, err := s.containerRemoval(ctx, project.ID, platform.Administrator, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input.Confirmation, input.ConfirmName = plan.Confirmation, plan.Container.Name
+	raw, _ := json.Marshal(input)
+	job := platform.Job{Operation: "compose.remove", Actor: platform.Administrator, Target: "compose:" + project.ID, Payload: raw}
+	if result := s.Execute(ctx, job); result.State != "succeeded" {
+		t.Fatal(result)
+	}
+	if _, err := engine.Container(ctx, target); err != docker.ErrMissing {
+		t.Fatal("the confirmed container was not removed", err)
+	}
+	survivor, err := engine.Container(ctx, other)
+	if err != nil || survivor.StartedAt != before.StartedAt {
+		t.Fatal("unrelated service was changed by removal", err)
+	}
+
 }

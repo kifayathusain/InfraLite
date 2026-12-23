@@ -1,0 +1,6 @@
+services:
+  infralite:
+    environment:
+      INFRALITE_HOST_METRICS: snapshot
+    volumes:
+      - /run/infralite-host:/run/infralite-host:ro

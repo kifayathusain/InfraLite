@@ -29,20 +29,21 @@ type Engine interface {
 	ProbeWorkload(context.Context, docker.WorkloadIdentity, string, int, string) error
 }
 type Config struct {
-	Domains     *Domains   `json:"domains,omitempty"`
-	Variables   []Variable `json:"env,omitempty"`
-	Mounts      []Storage  `json:"mounts,omitempty"`
-	ImageDigest string     `json:"imageDigest,omitempty"`
-	Image       string     `json:"image"`
-	RegistryID  string     `json:"registryId,omitempty"`
-	PullPolicy  string     `json:"pullPolicy"`
-	NetworkID   string     `json:"networkId"`
-	Port        int        `json:"internalPort"`
-	HostPort    int        `json:"loopbackPort,omitempty"`
-	Restart     string     `json:"restartPolicy"`
-	Memory      int64      `json:"memoryBytes,omitempty"`
-	CPUs        int64      `json:"nanoCpus,omitempty"`
-	Health      Health     `json:"health"`
+	Domains      *Domains   `json:"domains,omitempty"`
+	Variables    []Variable `json:"env,omitempty"`
+	Mounts       []Storage  `json:"mounts,omitempty"`
+	ImageDigest  string     `json:"imageDigest,omitempty"`
+	Image        string     `json:"image"`
+	RegistryID   string     `json:"registryId,omitempty"`
+	PullPolicy   string     `json:"pullPolicy"`
+	NetworkID    string     `json:"networkId"`
+	Port         int        `json:"internalPort"`
+	HostPort     int        `json:"loopbackPort,omitempty"`
+	Restart      string     `json:"restartPolicy"`
+	Memory       int64      `json:"memoryBytes,omitempty"`
+	CPUs         int64      `json:"nanoCpus,omitempty"`
+	Health       Health     `json:"health"`
+	DockerHealth *Health    `json:"dockerHealth,omitempty"`
 }
 type Health struct {
 	Path    string `json:"path"`
@@ -54,6 +55,8 @@ func (c Config) imageRequest() registry.ImageRequest {
 }
 
 type App struct {
+	Runtime           string    `json:"runtime,omitempty"`
+	ContainerID       string    `json:"containerId,omitempty"`
 	DNSStatus         string    `json:"dnsStatus,omitempty"`
 	CertificateStatus string    `json:"certificateStatus,omitempty"`
 	Endpoint          string    `json:"endpoint,omitempty"`
@@ -125,6 +128,9 @@ func (s *Service) validate(ctx context.Context, c Config) error {
 	if c.Health.Path != "" && (!validPath.MatchString(c.Health.Path) || strings.HasPrefix(c.Health.Path, "//") || c.Health.Timeout < 1 || c.Health.Timeout > 60) {
 		return errInvalid
 	}
+	if h := c.DockerHealth; h != nil && (!validPath.MatchString(h.Path) || strings.HasPrefix(h.Path, "//") || h.Timeout < 1 || h.Timeout > 30) {
+		return errInvalid
+	}
 	network, err := s.engine.Network(ctx, c.NetworkID)
 	if err != nil {
 		return err
@@ -182,6 +188,8 @@ func (s *Service) Register(r chi.Router) {
 	r.Get("/apps/{id}/deployments", s.history)
 	r.Post("/apps/{id}/deployments", s.deploy)
 	r.Post("/apps/{id}/deployment-preview", s.releasePreview)
+	r.Post("/apps/{id}/delete-preview", s.deletePreview)
+	r.Post("/apps/{id}/delete", s.deleteApp)
 	r.Post("/deployments/{id}/rollback", s.rollback)
 }
 
@@ -266,6 +274,8 @@ func (s *Service) get(w http.ResponseWriter, r *http.Request) {
 		problem(w, r, err)
 		return
 	}
+	items, inventoryErr := s.engine.Containers(r.Context())
+	s.runtime(r.Context(), &a, containerIndex(items), inventoryErr)
 	if a.Active != "" {
 		current, err := s.deployRecord(r.Context(), a.Active)
 		if err != nil {
@@ -336,7 +346,33 @@ func (s *Service) list(w http.ResponseWriter, r *http.Request) {
 		problem(w, r, err)
 		return
 	}
-	listRows(w, r, rows, limit, readApp, func(a App) string { return a.ID })
+	items := make([]App, 0, limit+1)
+	for rows.Next() {
+		item, err := readApp(rows)
+		if err != nil {
+			rows.Close()
+			problem(w, r, err)
+			return
+		}
+		items = append(items, item)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		problem(w, r, err)
+		return
+	}
+	next := ""
+	if len(items) > limit {
+		next = items[limit-1].ID
+		items = items[:limit]
+	}
+	containers, inventoryErr := s.engine.Containers(r.Context())
+	index := containerIndex(containers)
+	for i := range items {
+		s.runtime(r.Context(), &items[i], index, inventoryErr)
+	}
+	platform.JSON(w, 200, map[string]any{"items": items, "nextCursor": next})
 }
 func (s *Service) history(w http.ResponseWriter, r *http.Request) {
 	limit, cursor, err := page(r)

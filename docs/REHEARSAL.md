@@ -62,3 +62,28 @@ passing Compose expansion is not evidence that the services ran. In the
 current Windows workspace the local Docker socket has returned permission
 denied; therefore this compatibility rehearsal is not yet observed. Live
 adoption, publishing and deployment remain operator-controlled and optional.
+
+## Phase 7 Linux rehearsal
+
+Use a fresh disposable Linux daemon with no other workloads and a copy of this directory. Install the host collector described in README. Run from the copied directory. Supply IMAGE as a locally built full image. The copy must be traversable by UID 10001 and its Caddy directory writable by that UID. Never change the original directory.
+
+```sh
+export INFRALITE_REHEARSAL=iltest$(openssl rand -hex 6)
+r=$INFRALITE_REHEARSAL
+docker compose -p "$r" up -d
+docker compose -p "${r}work" -f workloads/compose.yaml up -d
+docker run -d --health-cmd "test -f /tmp/healthy" --health-interval 2s --health-retries 2 --name "$r-standalone" --label io.infralite.fixture="$r" nginx:1.28-alpine
+caddy=$(docker compose -p "$r" ps -q caddy)
+ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$caddy")
+docker run -d --name "$r-manager" --label io.infralite.fixture="$r" --label io.infralite.self=true \
+ --network "${r}_public" --group-add "$(stat -c %g /var/run/docker.sock)" -p 127.0.0.1:19090:8080 \
+ -v /var/run/docker.sock:/var/run/docker.sock -v /run/infralite-host:/run/infralite-host:ro \
+ -v "$PWD/workloads:/projects:ro" -v "$PWD/caddy:/shared" -v "$r-state:/data" \
+ -e INFRALITE_HOST_METRICS=snapshot -e INFRALITE_MODE=local -e INFRALITE_DATA_DIR=/data \
+ -e INFRALITE_CONTAINER_LOOPBACK=1 -e INFRALITE_ADDR=:8080 -e INFRALITE_ORIGIN=http://127.0.0.1:19090 \
+ -e INFRALITE_COMPOSE_ROOT=/projects -e INFRALITE_CADDY_CONTAINER="$caddy" \
+ -e INFRALITE_CADDY_DIR=/shared -e INFRALITE_CADDY_HOST_DIR="$PWD/caddy" \
+ -e INFRALITE_CADDY_PROBE_ORIGIN="http://$ip" "$IMAGE"
+```
+
+After readiness and marker initialization, from the repository run `node web/rehearsal.mjs` in the same shell with Playwright Chromium installed. It checks local labels, IDs, routes, database rows, RAM, lifecycle, service restart, publication, creation and restart. The three stats snapshots are smoke measurements only. Run M32 sampling separately. Discard the entire isolated test VM after recording results. Do not use this helper with a shared context.

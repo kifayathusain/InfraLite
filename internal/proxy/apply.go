@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"os"
 	"path"
@@ -392,6 +393,11 @@ func (s *Service) probeRoutes(ctx context.Context, files map[string][]byte, rout
 		}
 		for _, host := range stringsOf(r) {
 			ok, err := s.mutate.prober.Probe(ctx, host, p, routeRedirect(r, p), r.TLS)
+			if s.mutate.db != nil && ctx.Err() == nil {
+				if issueErr := platform.ObserveIssue(ctx, s.mutate.db, time.Now(), "Caddy probe", host, "Route verification failed", err != nil); issueErr != nil {
+					slog.Warn("probe issue unavailable")
+				}
+			}
 			if err != nil {
 				return nil, err
 			}

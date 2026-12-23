@@ -25,15 +25,17 @@ type Lifecycle interface {
 	Logs(context.Context, string, LogOptions) (LogSource, error)
 }
 type Change struct {
-	Action           string  `json:"action"`
-	ExpectedRevision string  `json:"expectedRevision"`
-	Confirmation     string  `json:"confirmation,omitempty"`
-	ConfirmName      string  `json:"confirmName,omitempty"`
-	RestartPolicy    *string `json:"restartPolicy,omitempty"`
-	RestartRetries   int     `json:"restartRetries,omitempty"`
-	MemoryBytes      *int64  `json:"memoryBytes,omitempty"`
-	NanoCPUs         *int64  `json:"nanoCpus,omitempty"`
-	NetworkID        string  `json:"networkId,omitempty"`
+	Action            string  `json:"action"`
+	ExpectedRevision  string  `json:"expectedRevision"`
+	Confirmation      string  `json:"confirmation,omitempty"`
+	ConfirmName       string  `json:"confirmName,omitempty"`
+	RestartPolicy     *string `json:"restartPolicy,omitempty"`
+	RestartRetries    int     `json:"restartRetries,omitempty"`
+	MemoryBytes       *int64  `json:"memoryBytes,omitempty"`
+	NanoCPUs          *int64  `json:"nanoCpus,omitempty"`
+	RouteConfirmation string  `json:"routeConfirmation,omitempty"`
+	RemoveRoutes      bool    `json:"removeRoutes,omitempty"`
+	NetworkID         string  `json:"networkId,omitempty"`
 }
 type Stats struct {
 	CPUPercent  *float64  `json:"cpuPercent"`
@@ -59,6 +61,10 @@ func (s *Service) EnableLifecycle(db *sql.DB, lifecycle Lifecycle, auth *platfor
 
 func (s *Service) registerLifecycle(r chi.Router) {
 	r.Post("/containers/{id}/actions", s.action)
+	r.Post("/containers/bulk-actions", s.bulk)
+	r.Post("/containers/{id}/adoption-preview", s.adoptionPreview)
+	r.Post("/containers/{id}/adopt", s.adopt)
+	r.Post("/containers/{id}/release", s.releaseControl)
 	r.Post("/containers/{id}/remove-preview", s.removePreview)
 	r.Get("/containers/{id}/stats", s.stats)
 	r.Get("/containers/{id}/logs", s.logs)
@@ -66,7 +72,7 @@ func (s *Service) registerLifecycle(r chi.Router) {
 }
 
 func (s *Service) ownership(ctx context.Context, c Container) (Container, error) {
-	if s.db == nil || c.Ownership != "discovered" {
+	if s.db == nil || !c.adoptable() || c.Ownership != "discovered" {
 		return c, nil
 	}
 	var mode, baseline string
@@ -79,7 +85,7 @@ func (s *Service) ownership(ctx context.Context, c Container) (Container, error)
 	}
 	c.Ownership = mode
 	c.CanRelease = true
-	if mode == "managed" && (!c.eligible || (baseline != "" && c.RestartPolicy != "" && baseline != configRevision(c))) {
+	if mode == "managed" && baseline != "" && baseline != configRevision(c) && baseline != adoptionRevision(c) {
 		c.Ownership = "drifted"
 	}
 	return c, nil
@@ -94,7 +100,7 @@ func digest(value any) string {
 	return hex.EncodeToString(sum[:])
 }
 func revision(c Container) string {
-	return digest([]any{c.ID, c.Name, c.State, c.Ownership, configRevision(c), c.NetworkIDs})
+	return digest([]any{c.ID, c.Name, c.State, c.StartedAt, c.Ownership, adoptionRevision(c), c.appID, c.deploymentID, c.ComposeProject, c.ComposeService})
 }
 func (s *Service) current(ctx context.Context, id string) (Container, error) {
 	if !containerID.MatchString(id) {
@@ -108,8 +114,12 @@ func (s *Service) current(ctx context.Context, id string) (Container, error) {
 		return Container{}, ErrMissing
 	}
 	c, err = s.ownership(ctx, c)
+	c.CanManage = c.adoptable()
+	if c.compose() && c.Ownership == "discovered" && s.db != nil {
+		c.Ownership = "compose"
+		_ = s.db.QueryRowContext(ctx, "SELECT id FROM projects WHERE name=?", c.ComposeProject).Scan(&c.ProjectID)
+	}
 	c.Revision = revision(c)
-	c.CanManage = c.eligible && c.Ownership != "self" && c.ComposeProject == ""
 	return c, err
 }
 func (s *Service) listContainers(ctx context.Context) ([]Container, error) {
@@ -122,6 +132,12 @@ func (s *Service) listContainers(ctx context.Context) ([]Container, error) {
 		return nil, errState
 	}
 	defer rows.Close()
+	s.samples.Lock()
+	usage := map[string]*Stats{}
+	for _, row := range s.samples.consumers {
+		usage[row.ID] = row.Stats
+	}
+	s.samples.Unlock()
 	names := map[string]string{}
 	for rows.Next() {
 		var id, owner string
@@ -130,12 +146,43 @@ func (s *Service) listContainers(ctx context.Context) ([]Container, error) {
 		}
 		names[id] = owner
 	}
-	for i := range items {
-		if owner := names[items[i].ID]; items[i].Ownership == "discovered" && owner != "" {
-			items[i].Ownership = owner
-		}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
-	return items, rows.Err()
+	rows.Close()
+	projects := map[string]string{}
+	projectRows, err := s.db.QueryContext(ctx, "SELECT name,id FROM projects")
+	if err != nil {
+		return nil, errState
+	}
+	defer projectRows.Close()
+	for projectRows.Next() {
+		var name, id string
+		if projectRows.Scan(&name, &id) != nil {
+			return nil, errState
+		}
+		projects[name] = id
+	}
+	if err := projectRows.Err(); err != nil {
+		return nil, errState
+	}
+	projectRows.Close()
+	for i := range items {
+		c := &items[i]
+		c.Usage = usage[c.ID]
+		if owner := names[c.ID]; c.adoptable() && c.Ownership == "discovered" && owner != "" {
+			c.Ownership = owner
+		}
+		if c.compose() && c.Ownership == "discovered" {
+			c.Ownership = "compose"
+			c.ProjectID = projects[c.ComposeProject]
+		}
+		c.CanManage = c.adoptable()
+		c.CanRelease = c.adoptable() && names[c.ID] != ""
+		c.Capabilities = s.capabilities(ctx, *c, false)
+	}
+
+	return items, nil
 }
 
 func (s *Service) signature(expires int64, values ...string) string {
@@ -159,25 +206,38 @@ func (s *Service) confirmed(token string, values ...string) bool {
 func (s *Service) removePreview(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	c, err := s.current(ctx, chi.URLParam(r, "id"))
+	c, err := s.actionContainer(ctx, chi.URLParam(r, "id"), chi.URLParam(r, "appId"))
 	if err != nil {
 		problem(w, r, err)
 		return
 	}
-	if c.Ownership != "managed" {
-		problem(w, r, errForbidden)
+	if err := s.validateRemoval(ctx, c); err != nil {
+		problem(w, r, err)
 		return
 	}
-	if !slices.Contains([]string{"exited", "created", "dead"}, c.State) {
-		problem(w, r, ErrConflict)
-		return
+	var routes []ContainerRoute
+	routesAvailable := true
+	if s.containerRoutes != nil {
+		routes, err = s.containerRoutes(ctx, c)
+		routesAvailable = err == nil
 	}
 	token := s.confirmation(platform.Actor(ctx), "remove", c.ID, c.Revision)
-	platform.JSON(w, 200, map[string]any{"confirmation": token, "expectedRevision": c.Revision, "id": c.ID, "name": c.Name, "mounts": c.Mounts, "loss": "The container and its writable layer will be removed. Attached volumes and bind mounts will be preserved."})
+	var routeConfirmation string
+	if routesAvailable && slices.ContainsFunc(routes, func(route ContainerRoute) bool { return route.Removable }) {
+		routeConfirmation = s.confirmation(platform.Actor(ctx), "remove-routes", c.ID, c.Revision, digest(routes))
+	}
+	loss := "The container and its writable layer will be removed. Attached volumes, bind mounts and the image will be preserved."
+	if c.State == "running" {
+		loss = "Stopping the container will interrupt its service. " + loss
+	}
+	platform.JSON(w, 200, map[string]any{"confirmation": token, "expectedRevision": c.Revision, "id": c.ID, "name": c.Name, "mounts": c.Mounts, "image": c.Image, "state": c.State, "ports": c.Ports, "appId": c.AppID, "routes": routes, "routeConfirmation": routeConfirmation, "routesAvailable": routesAvailable, "loss": loss})
 }
 
 func validChange(a Change) bool {
-	if len(a.ExpectedRevision) != 64 || len(a.Confirmation) > 128 || len(a.ConfirmName) > 256 {
+	if (a.RemoveRoutes || a.RouteConfirmation != "") && a.Action != "remove" {
+		return false
+	}
+	if len(a.ExpectedRevision) != 64 || len(a.Confirmation) > 128 || len(a.RouteConfirmation) > 128 || len(a.ConfirmName) > 256 {
 		return false
 	}
 	switch a.Action {
@@ -212,7 +272,7 @@ func (s *Service) validateChange(ctx context.Context, actor string, c Container,
 	}
 	switch a.Action {
 	case "enable-control":
-		if c.Ownership != "discovered" {
+		if !c.adoptable() || c.Ownership != "discovered" {
 			return ErrConflict
 		}
 		return nil
@@ -231,13 +291,29 @@ func (s *Service) validateChange(ctx context.Context, actor string, c Container,
 			return errForbidden
 		}
 		return nil
-	case "update", "remove", "connect", "disconnect":
-		if c.Ownership != "managed" {
+	case "remove":
+		if a.RemoveRoutes && (s.containerRoutes == nil || s.removeContainerRoutes == nil) {
+			return errForbidden
+		}
+		if a.RemoveRoutes {
+			routes, err := s.containerRoutes(ctx, c)
+			if err != nil {
+				return err
+			}
+			if !slices.ContainsFunc(routes, func(route ContainerRoute) bool { return route.Removable }) || !s.confirmed(a.RouteConfirmation, actor, "remove-routes", c.ID, c.Revision, digest(routes)) {
+				return ErrConflict
+			}
+		}
+		if err := s.validateRemoval(ctx, c); err != nil {
+			return err
+		}
+	case "update", "connect", "disconnect":
+		if c.Ownership != "managed" || !c.adoptable() {
 			return errForbidden
 		}
 	default:
-		if c.Ownership != "managed" && c.Ownership != "operator-controlled" {
-			return errForbidden
+		if err := s.validateRuntime(ctx, c, a.Action, true); err != nil {
+			return err
 		}
 	}
 	var allowed bool
@@ -256,7 +332,7 @@ func (s *Service) validateChange(ctx context.Context, actor string, c Container,
 	case "update":
 		allowed = c.State == "running" || c.State == "exited" || c.State == "created"
 	case "remove":
-		allowed = slices.Contains([]string{"exited", "created", "dead"}, c.State) && c.Name == a.ConfirmName && s.confirmed(a.Confirmation, actor, "remove", c.ID, c.Revision)
+		allowed = c.Name == a.ConfirmName && s.confirmed(a.Confirmation, actor, "remove", c.ID, c.Revision)
 
 	}
 	if !allowed {
@@ -270,17 +346,25 @@ func (s *Service) action(w http.ResponseWriter, r *http.Request) {
 	if !platform.Decode(w, r, &input) {
 		return
 	}
+	s.queueChange(w, r, chi.URLParam(r, "id"), input)
+}
+
+func (s *Service) queueChange(w http.ResponseWriter, r *http.Request, id string, input Change) {
 	if !validChange(input) {
 		platform.Problem(w, r, 422, "invalid_action", "Choose a valid action and supply its required fields.")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	id := chi.URLParam(r, "id")
-	if s.replay(w, r, "container."+input.Action, id, input) {
+	appID := chi.URLParam(r, "appId")
+	target := id
+	if appID != "" {
+		target = "app:" + appID
+	}
+	if s.replay(w, r, "container."+input.Action, target, input) {
 		return
 	}
-	c, err := s.current(ctx, id)
+	c, err := s.actionContainer(ctx, id, appID)
 	if err == nil {
 		err = s.validateChange(ctx, platform.Actor(ctx), c, input)
 	}
@@ -288,7 +372,7 @@ func (s *Service) action(w http.ResponseWriter, r *http.Request) {
 		problem(w, r, err)
 		return
 	}
-	s.submit(w, r, "container."+input.Action, c.ID, input)
+	s.submit(w, r, "container."+input.Action, target, input)
 }
 
 func (s *Service) submit(w http.ResponseWriter, r *http.Request, operation, target string, payload any) {
@@ -330,7 +414,7 @@ func (s *Service) execute(parent context.Context, job platform.Job) platform.Job
 	if json.Unmarshal(job.Payload, &a) != nil || !validChange(a) {
 		return failed("The recorded request is invalid.")
 	}
-	c, err := s.current(ctx, job.Target)
+	c, err := s.actionContainer(ctx, job.Target, appTarget(job.Target))
 	if err == nil {
 		err = s.validateChange(ctx, job.Actor, c, a)
 	}
@@ -343,10 +427,7 @@ func (s *Service) execute(parent context.Context, job platform.Job) platform.Job
 		if a.Action != "enable-control" {
 			owner = "managed"
 		}
-		baseline := ""
-		if owner == "managed" {
-			baseline = configRevision(c)
-		}
+		baseline := adoptionRevision(c)
 		if _, err := s.db.ExecContext(ctx, `INSERT INTO resources(id,owner,baseline) VALUES(?,?,?)
    ON CONFLICT(id) DO UPDATE SET owner=excluded.owner,baseline=excluded.baseline`, c.ID, owner, baseline); err != nil {
 			return failed("Could not save container ownership.")
@@ -356,18 +437,21 @@ func (s *Service) execute(parent context.Context, job platform.Job) platform.Job
 			return failed("Could not release control.")
 		}
 	default:
-		if err := s.lifecycle.Change(ctx, c.ID, a); err != nil {
+		if err := s.applyChange(ctx, c, a, job); err != nil {
 			if errors.Is(err, ErrUnavailable) {
+				if a.RemoveRoutes {
+					return review("Review Caddy revisions and the current container before retrying. Route cleanup or container removal could not be confirmed.")
+				}
 				return review("Docker did not confirm the result. Inspect the current container before retrying.")
 			}
 			return failed(safeError(err))
 		}
-		if a.Action == "update" {
+		if a.Action == "update" || a.Action == "connect" || a.Action == "disconnect" {
 			fresh, err := s.inventory.Container(ctx, c.ID)
 			if err != nil || fresh.ID != c.ID {
 				return review("Docker accepted the update. Reload the container to review its settings.")
 			}
-			if _, err := s.db.ExecContext(ctx, "UPDATE resources SET baseline=? WHERE id=? AND owner='managed'", configRevision(fresh), c.ID); err != nil {
+			if _, err := s.db.ExecContext(ctx, "UPDATE resources SET baseline=? WHERE id=? AND owner='managed'", adoptionRevision(fresh), c.ID); err != nil {
 				return review("Docker accepted the update. The saved baseline could not be updated.")
 			}
 		}
@@ -386,8 +470,12 @@ func safeError(err error) string {
 		return "The resource no longer exists."
 	case errors.Is(err, ErrConflict):
 		return "Docker state changed. Refresh and try again."
+	case errors.Is(err, ErrOwnership):
+		return "Verify the active application deployment or review and import the Compose project before retrying."
 	case errors.Is(err, errForbidden):
 		return "This action is unavailable for the resource’s ownership."
+	case errors.Is(err, platform.ErrJobConflict):
+		return "A job is already queued for this target, or the request changed. Refresh before retrying."
 	case errors.Is(err, errState):
 		return "Manager state is unavailable."
 	default:
@@ -428,7 +516,7 @@ func (s *Service) observeInterrupted(ctx context.Context, job platform.Job) stri
 	if !strings.HasPrefix(job.Operation, "container.") {
 		return ""
 	}
-	current, err := s.current(ctx, job.Target)
+	current, err := s.actionContainer(ctx, job.Target, appTarget(job.Target))
 	if errors.Is(err, ErrMissing) {
 		return "The container was absent when startup checked its ID."
 	}
@@ -441,4 +529,11 @@ func (s *Service) observeInterrupted(ctx context.Context, job platform.Job) stri
 	default:
 		return "The container still existed at startup."
 	}
+}
+
+func appTarget(target string) string {
+	if id, ok := strings.CutPrefix(target, "app:"); ok {
+		return id
+	}
+	return ""
 }

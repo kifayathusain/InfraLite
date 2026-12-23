@@ -1,3 +1,5 @@
+import {Issues} from './Issues'
+import {SettingsPage} from './Settings'
 import { JobsPage } from './Jobs'
 import { SecurityPage } from './Security'
 import { BackupsPage } from './Backups'
@@ -7,10 +9,10 @@ import { ComposePage } from './Compose'
 import { ApplicationsPage } from './Applications'
 import { Registries } from './Registries'
 import { HousekeepingPage, ResourceDetail } from './Housekeeping'
-import { Overview } from './Overview'
+import { EnvironmentIndicator, Overview } from './Overview'
 import { Detail, Inventory } from './Inventory'
 import { inventoryPages } from './resources'
-import { type FormEvent, useCallback, useEffect, useState } from 'react'
+import { type FormEvent, useRef, useCallback, useEffect, useState } from 'react'
 import { api, ApiError, errorMessage, type Session } from './api'
 
 function Access({ setup, onSession }: { setup: boolean; onSession: (session: Session) => void }) {
@@ -56,6 +58,9 @@ function Access({ setup, onSession }: { setup: boolean; onSession: (session: Ses
 }
 
 export function App() {
+  const drawer=useRef<HTMLDialogElement>(null)
+  const trigger=useRef<HTMLButtonElement>(null)
+  const [collapsed,collapse]=useState(false)
   const [session, setSession] = useState<Session>()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -86,30 +91,36 @@ export function App() {
   const [, page, id] = window.location.pathname.split('/')
   const housekeeping = page === 'housekeeping'
   const kind = inventoryPages.find(p => p[0] === page)?.[0]
-  return <div className="layout">
+  const navigation=<nav aria-label="Main">
+        <small>Dashboard</small><a href="/" aria-current={page!=='issues' && page!=='settings' && !kind && !housekeeping && page !== 'registries' && page !== 'apps' && page !== 'projects' && page !== 'proxy' && page !== 'instances' && page !== 'backups' && page !== 'security' && page !== 'jobs' ? 'page' : undefined}>Overview</a>
+        <small>Docker</small>{inventoryPages.map(([key, title]) => <a key={key} href={'/' + key} aria-current={kind === key ? 'page' : undefined}>{title}</a>)}
+        <a href="/housekeeping" aria-current={housekeeping ? 'page' : undefined}>Housekeeping</a>
+        <small>Deployments</small>
+        <a href="/apps" aria-current={page === 'apps' ? 'page' : undefined}>Applications</a>
+        <a href="/projects" aria-current={page === 'projects' ? 'page' : undefined}>Compose</a>
+        <a href="/registries" aria-current={page === 'registries' ? 'page' : undefined}>Registries</a>
+        <small>Reverse proxy</small>
+        <a href="/proxy" aria-current={page === 'proxy' ? 'page' : undefined}>Caddy</a>
+        <small>Databases & backups</small>
+        <a href="/instances" aria-current={page === 'instances' ? 'page' : undefined}>PostgreSQL</a>
+        <a href="/backups" aria-current={page === 'backups' ? 'page' : undefined}>Backups</a>
+        <small>System</small><a href="/issues" aria-current={page==='issues'?'page':undefined}>Health issues</a>
+        <a href="/jobs" aria-current={page === 'jobs' ? 'page' : undefined}>Jobs</a>
+        <small>Settings</small><a href="/settings" aria-current={page==='settings'?'page':undefined}>Integrations</a><a href="/security" aria-current={page === 'security' ? 'page' : undefined}>Security</a>
+        <button className="nav-button" disabled={busy} onClick={() => void logout()}>Sign out</button>
+      </nav>
+  return <div className={collapsed?'layout collapsed':'layout'}>
     <a className="skip-link" href="#content">Skip to content</a>
     <header><a className="brand" href="/">InfraLite</a>
-      {session?.authenticated && <nav aria-label="Main">
-        <a href="/" aria-current={!kind && !housekeeping && page !== 'registries' && page !== 'apps' && page !== 'projects' && page !== 'proxy' && page !== 'instances' && page !== 'backups' && page !== 'security' && page !== 'jobs' ? 'page' : undefined}>Overview</a>
-        {inventoryPages.map(([key, title]) => <a key={key} href={'/' + key} aria-current={kind === key ? 'page' : undefined}>{title}</a>)}
-        <a href="/housekeeping" aria-current={housekeeping ? 'page' : undefined}>Housekeeping</a>
-        <a href="/proxy" aria-current={page === 'proxy' ? 'page' : undefined}>Caddy</a>
-        <a href="/backups" aria-current={page === 'backups' ? 'page' : undefined}>Backups</a>
-        <a href="/instances" aria-current={page === 'instances' ? 'page' : undefined}>PostgreSQL</a>
-        <a href="/projects" aria-current={page === 'projects' ? 'page' : undefined}>Compose</a>
-        <a href="/apps" aria-current={page === 'apps' ? 'page' : undefined}>Applications</a>
-        <a href="/registries" aria-current={page === 'registries' ? 'page' : undefined}>Registries</a>
-        <a href="/jobs" aria-current={page === 'jobs' ? 'page' : undefined}>Jobs</a>
-        <a href="/security" aria-current={page === 'security' ? 'page' : undefined}>Security</a>
-        <button className="nav-button" disabled={busy} onClick={() => void logout()}>Sign out</button>
-      </nav>}
+      {session?.authenticated && <><button className="desktop" aria-expanded={!collapsed} onClick={()=>collapse(!collapsed)}>{collapsed?"Expand":"Collapse"}</button><button className="mobile" ref={trigger} onClick={()=>drawer.current?.showModal()}>Menu</button><div className="desktop">{navigation}</div><dialog ref={drawer} aria-label="Navigation" onClose={()=>trigger.current?.focus()}><button onClick={()=>drawer.current?.close()}>Close menu</button>{navigation}</dialog></>}
     </header>
     <main id="content" tabIndex={-1}>
+      {session?.authenticated && <EnvironmentIndicator />}
       {error && <p role="alert">{error} <button onClick={() => void refresh()}>Retry</button></p>}
       {!session && !error && <p role="status">Loading session…</p>}
       {session?.authenticated && (kind === 'containers' && id ? <Detail id={id} csrf={session.csrfToken ?? ''} />
         : kind && kind !== 'containers' && id ? <ResourceDetail kind={kind} id={decodeURIComponent(id)} csrf={session.csrfToken ?? ''} />
-        : kind ? <Inventory kind={kind} csrf={session.csrfToken ?? ''} /> : housekeeping ? <HousekeepingPage /> : page === 'registries' ? <Registries csrf={session.csrfToken ?? ''} /> : page === 'apps' ? <ApplicationsPage csrf={session.csrfToken ?? ''} id={id} /> : page === 'projects' ? <ComposePage csrf={session.csrfToken ?? ''} id={id} /> : page === 'proxy' ? <ProxyPage csrf={session.csrfToken ?? ''} /> : page === 'jobs' ? <JobsPage csrf={session.csrfToken ?? ''} /> : page === 'security' ? <SecurityPage csrf={session.csrfToken ?? ''} /> : page === 'backups' ? <BackupsPage csrf={session.csrfToken ?? ''} /> : page === 'instances' ? <PostgresPage csrf={session.csrfToken ?? ''} id={id} /> : <Overview />)}
+        : page==='issues'?<Issues csrf={session.csrfToken??''}/> : page==='settings'?<SettingsPage/> : kind ? <Inventory kind={kind} csrf={session.csrfToken ?? ''} /> : housekeeping ? <HousekeepingPage /> : page === 'registries' ? <Registries csrf={session.csrfToken ?? ''} /> : page === 'apps' ? <ApplicationsPage csrf={session.csrfToken ?? ''} id={id} /> : page === 'projects' ? <ComposePage csrf={session.csrfToken ?? ''} id={id} /> : page === 'proxy' ? <ProxyPage csrf={session.csrfToken ?? ''} /> : page === 'jobs' ? <JobsPage csrf={session.csrfToken ?? ''} /> : page === 'security' ? <SecurityPage csrf={session.csrfToken ?? ''} /> : page === 'backups' ? <BackupsPage csrf={session.csrfToken ?? ''} /> : page === 'instances' ? <PostgresPage csrf={session.csrfToken ?? ''} id={id} /> : <Overview />)}
       {session && !session.authenticated && <Access key={String(session.setupRequired)} setup={session.setupRequired} onSession={setSession} />}
     </main>
   </div>

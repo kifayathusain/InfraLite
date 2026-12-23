@@ -55,21 +55,26 @@ func New(runtime Runtime, root, hostRoot string) *Service {
 }
 
 type Observed struct {
+	Upstream    string   `json:"upstream,omitempty"`
 	Addresses   []string `json:"addresses"`
 	Source      string   `json:"source,omitempty"`
 	Extractable bool     `json:"extractable"`
 }
 type Inspection struct {
-	ApplyConfigured bool                `json:"applyConfigured"`
-	Available       bool                `json:"available"`
-	ReadOnly        bool                `json:"readOnly"`
-	Version         string              `json:"version,omitempty"`
-	Target          *docker.CaddyTarget `json:"target,omitempty"`
-	Diagnostics     []string            `json:"diagnostics"`
-	Imports         []string            `json:"imports"`
-	Sources         map[string]string   `json:"sources"`
-	Routes          []Observed          `json:"routes"`
-	AdaptedHosts    []string            `json:"adaptedHosts"`
+	Certificates    map[string]Certificate `json:"certificates,omitempty"`
+	Authority       string                 `json:"authority"`
+	LiveReadable    bool                   `json:"liveReadable"`
+	ProbeConfigured bool                   `json:"probeConfigured"`
+	ApplyConfigured bool                   `json:"applyConfigured"`
+	Available       bool                   `json:"available"`
+	ReadOnly        bool                   `json:"readOnly"`
+	Version         string                 `json:"version,omitempty"`
+	Target          *docker.CaddyTarget    `json:"target,omitempty"`
+	Diagnostics     []string               `json:"diagnostics"`
+	Imports         []string               `json:"imports"`
+	Sources         map[string]string      `json:"sources"`
+	Routes          []Observed             `json:"routes"`
+	AdaptedHosts    []string               `json:"adaptedHosts"`
 }
 type current struct {
 	target  docker.CaddyTarget
@@ -123,7 +128,7 @@ func viewRoutes(s snapshot) []Observed {
 				r.Addresses = append(r.Addresses, a)
 			}
 		}
-		_, r.Extractable = simpleProxy(b)
+		r.Upstream, r.Extractable = simpleProxy(b)
 		if len(r.Addresses) > 0 {
 			routes = append(routes, r)
 		}
@@ -186,7 +191,7 @@ func (s *Service) inspect(ctx context.Context) current {
 		warn("Configure a local Caddy container and a shared configuration directory.")
 		return c
 	}
-	t, err := s.runtime.Inspect(ctx)
+	t, err := s.target(ctx)
 	if err != nil {
 		warn("Caddy could not be identified. Set an explicit container name or ID.")
 		return c
@@ -194,6 +199,8 @@ func (s *Service) inspect(ctx context.Context) current {
 	c.target = t
 	c.view.Available = true
 	c.view.Target = &t
+	c.view.Authority = "Caddyfile"
+	c.view.ProbeConfigured = s.mutate != nil && s.mutate.prober != nil
 	if v, err := s.runtime.Version(ctx, t); err == nil {
 		c.view.Version = v
 	} else {
@@ -203,14 +210,28 @@ func (s *Service) inspect(ctx context.Context) current {
 		warn("The admin listener is published or Caddy uses host networking. Changes require an isolated admin listener.")
 	}
 	if t.APIOnly {
+		c.view.Authority = "Admin API (persistence unverified)"
 		warn("Caddy has no confirmed Caddyfile startup source. The running configuration is read-only.")
 		if data, err := s.runtime.Live(ctx, t); err == nil {
+			c.view.LiveReadable = true
 			c.view.AdaptedHosts = hosts(data)
 		}
 		return c
 	}
 	if raw, err := s.runtime.Read(ctx, t, t.Config); err == nil {
 		c.view.Sources[path.Base(t.Config)] = redact(raw)
+		if entries, e := parse(raw, path.Base(t.Config)); e == nil {
+			var partial snapshot
+			for _, entry := range entries {
+				if entry.block != nil {
+					partial.blocks = append(partial.blocks, *entry.block)
+				}
+			}
+			c.view.Routes = viewRoutes(partial)
+			for i := range c.view.Routes {
+				c.view.Routes[i].Extractable = false
+			}
+		}
 	}
 	if raw, err := s.runtime.Adapt(ctx, t, t.Config); err == nil {
 		c.adapted = raw
@@ -256,12 +277,15 @@ func (s *Service) inspect(ctx context.Context) current {
 		warn("The running admin configuration could not be matched to the adapted file.")
 		return c
 	}
+	c.view.LiveReadable = true
 	c.view.ReadOnly = !t.Explicit || t.AdminPublished || c.view.Version == ""
 	c.view.ApplyConfigured = !c.view.ReadOnly && s.canWrite()
 	return c
 }
 func (s *Service) Register(r chi.Router) {
 	r.Get("/proxy/routes", s.routes)
+	r.Get("/proxy/targets", s.targets)
+	r.Post("/proxy/targets", s.selectTarget)
 	r.Get("/proxy/logs", s.logs)
 	r.Get("/proxy/managed", s.managedRoutes)
 	r.Post("/proxy/preview", s.preview)
@@ -272,7 +296,49 @@ func (s *Service) Register(r chi.Router) {
 func (s *Service) routes(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
-	platform.JSON(w, 200, s.inspect(ctx).view)
+	platform.JSON(w, 200, s.withCertificates(ctx))
+}
+func (s *Service) withCertificates(ctx context.Context) Inspection {
+	v := s.inspect(ctx).view
+	if s.mutate != nil {
+		if p, ok := s.mutate.prober.(*HTTPProbe); ok && p.origins["https"] != nil {
+			v.Certificates = map[string]Certificate{}
+			checks, stop := context.WithTimeout(ctx, 2*time.Second)
+			defer stop()
+			for i, h := range v.AdaptedHosts {
+				if i >= 12 || checks.Err() != nil {
+					break
+				}
+				if cert, ok := p.certificate(checks, h); ok {
+					v.Certificates[h] = cert
+				}
+			}
+		}
+	}
+	return v
+}
+
+func (s *Service) Monitor(ctx context.Context) {
+	if s.mutate == nil || s.mutate.prober == nil {
+		return
+	}
+	tick := time.NewTicker(5 * time.Minute)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		check, stop := context.WithTimeout(ctx, 10*time.Second)
+		v := s.withCertificates(check)
+		for host, c := range v.Certificates {
+			if err := platform.ObserveIssue(check, s.mutate.db, time.Now(), "Certificate", host, c.Expiry.UTC().Format("2006-01-02"), c.Days <= 14); err != nil {
+				break
+			}
+		}
+		stop()
+	}
 }
 func (s *Service) logs(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
@@ -281,7 +347,7 @@ func (s *Service) logs(w http.ResponseWriter, r *http.Request) {
 		problem(w, r, ErrUnavailable)
 		return
 	}
-	t, err := s.runtime.Inspect(ctx)
+	t, err := s.target(ctx)
 	if err != nil {
 		problem(w, r, err)
 		return

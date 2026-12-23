@@ -15,8 +15,9 @@ type Runner interface {
 	Apply(context.Context, string, string, string, []byte) error
 }
 type CLI struct {
-	binary string
-	host   string
+	binary     string
+	host       string
+	standalone bool
 }
 
 func NewCLI(socket string) *CLI {
@@ -24,10 +25,19 @@ func NewCLI(socket string) *CLI {
 	if strings.HasPrefix(socket, "/") {
 		socket = "unix://" + socket
 	}
+	if strings.HasPrefix(socket, "npipe:////./pipe/") {
+		if standalone, err := exec.LookPath("docker-compose"); err == nil {
+			return &CLI{binary: standalone, host: socket, standalone: true}
+		}
+	}
 	return &CLI{binary: binary, host: socket}
 }
 func (c *CLI) command(ctx context.Context, configDir string, args ...string) *exec.Cmd {
-	flags := append([]string{"--host", c.host, "compose"}, args...)
+	flags := []string{"--host", c.host}
+	if !c.standalone {
+		flags = append(flags, "compose")
+	}
+	flags = append(flags, args...)
 	cmd := exec.CommandContext(ctx, c.binary, flags...)
 	// The explicitly selected daemon and project input are authoritative.
 	for _, name := range []string{"PATH", "Path", "SystemRoot", "TEMP", "TMP", "TMPDIR", "LANG"} {
@@ -55,6 +65,9 @@ func (c *CLI) Available(ctx context.Context) bool {
 	return c.command(check, private, "version", "--short").Run() == nil
 }
 func (c *CLI) Apply(ctx context.Context, name, dir, action string, data []byte) error {
+	return c.apply(ctx, name, dir, action, "", data)
+}
+func (c *CLI) apply(ctx context.Context, name, dir, action, service string, data []byte) error {
 	if !c.Available(ctx) {
 		return ErrUnavailable
 	}
@@ -72,6 +85,15 @@ func (c *CLI) Apply(ctx context.Context, name, dir, action string, data []byte) 
 		args = append(args, "up", "--detach", "--no-build", "--pull", "never")
 	case "stop", "start", "restart":
 		args = append(args, action)
+		if service != "" {
+			if !validName.MatchString(service) {
+				return ErrInvalid
+			}
+			if action == "restart" {
+				args = append(args, "--no-deps")
+			}
+			args = append(args, service)
+		}
 	default:
 		return ErrInvalid
 	}

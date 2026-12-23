@@ -2,6 +2,7 @@ services:
   infralite:
     environment:
       INFRALITE_MODE: "local"
+      INFRALITE_LOG_BOOTSTRAP_TOKEN: "0"
       INFRALITE_DOCKER_SOCKET: "/var/run/docker.sock"
       INFRALITE_CLEANUP_IMAGE_ID: "${INFRALITE_CLEANUP_IMAGE_ID:-}"
       INFRALITE_GCS_ADC: "${INFRALITE_GCS_ADC:-0}"

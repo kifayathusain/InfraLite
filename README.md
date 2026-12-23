@@ -40,15 +40,31 @@ docker --context <disposable-local-context> compose -p infralite-demo -f deploy/
 
 Open [http://localhost:9090](http://localhost:9090). On a disposable Linux daemon, combine `deploy/compose.yaml` with `deploy/compose.local.yaml` and set `INFRALITE_DOCKER_GID` to the Unix socket group ID. Socket access gives the container effective administration of that daemon.
 
+### Docker Desktop using real Docker
+
+Use a dedicated Compose project and a separate loopback port when a demo instance is already listening on 9090. Docker Desktop must use Linux containers. From the repository in PowerShell:
+
+```powershell
+$env:INFRALITE_HTTP_PORT = '9091'
+$env:INFRALITE_ORIGIN = 'http://localhost:9091'
+$env:INFRALITE_BUILD_TARGET = 'compose'
+$env:INFRALITE_DOCKER_GID = (docker --context desktop-linux run --rm --mount 'type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock,readonly' caddy:2.10-alpine stat -c '%g' /var/run/docker.sock).Trim()
+docker --context desktop-linux compose -p infralite-local -f deploy/compose.yaml -f deploy/compose.local.yaml config --quiet
+docker --context desktop-linux compose -p infralite-local -f deploy/compose.yaml -f deploy/compose.local.yaml up --build -d
+docker --context desktop-linux compose -p infralite-local -f deploy/compose.yaml -f deploy/compose.local.yaml exec infralite cat /data/bootstrap-token
+```
+
+Open [http://localhost:9091](http://localhost:9091). The local overlay uses the project-scoped `local-state` volume. Use the same project and files for subsequent rebuilds. [Linux installation and upgrades](docs/INSTALL-GOOGLE-VM.md#upgrade-the-existing-installation-to-the-phase-7-working-tree)
+
 ## Docker controls
 
-Discovered workloads are read-only until an administrator enables lifecycle control on an individual container. To manage mutable settings, networking and removal, create a standalone workload with `io.infralite.manageable=true`, then explicitly select **Manage this container** in its details. InfraLite captures a baseline for restart and resource settings. Resource updates target Linux containers. Updating a memory limit preserves an existing swap allowance or applies Docker's default allowance when no explicit swap limit exists. Stop a managed container before removing it. Removal leaves its attached volumes in place. [Docker resource constraints](https://docs.docker.com/engine/containers/resource_constraints/#--memory-swap-details)
+Discovered workloads are read-only until an administrator enables lifecycle control on an individual container. Select **Manage ownership** to adopt an eligible existing standalone container. Lifecycle control permits state changes. Full management adds supported restart and resource settings, network changes and confirmed removal. Adoption records the full Docker ID and a configuration baseline in SQLite. Resource updates target Linux containers. Updating a memory limit preserves an existing swap allowance or applies Docker's default allowance when no explicit swap limit exists. Removal offers stop and remove for running containers and preserves attached volumes, bind files and images. Application containers use their saved active deployment; imported Compose services use the validated project and exact container ID. [Docker resource constraints](https://docs.docker.com/engine/containers/resource_constraints/#--memory-swap-details)
 
 Public pulls support Docker Hub and GHCR. Cleanup targets one exact resource at a time. An unused dangling image is eligible when it has the opt-in label `io.infralite.cleanup-eligible=true` and no saved image protection. Named-volume deletion requires a volume created by this InfraLite instance and a separate confirmation by name. Build cache and log rotation are advisory. See the [verification guide](docs/TESTING.md) and [tracker](docs/TRACKER.md) for the tested scope.
 
 ## Deploy applications and manage Compose
 
-In **Applications**, choose a local image ID or a registry reference, select a user-defined bridge, and review the resolved image and ports. The default endpoint is available on the selected Docker network. To publish a local endpoint, specify a loopback port. Save the draft and deploy it, then use its deployment history to check upgrades, redeployments and rollback.
+In **Applications**, choose a local image ID or a registry reference, select a user-defined bridge, and review the resolved image and ports. The default endpoint is available on the selected Docker network. To publish a local endpoint, specify a loopback port. Save the draft and deploy it, then use its deployment history to check upgrades, redeployments and rollback. Advanced configuration supports an optional Docker HTTP health check using the image’s wget, separately from deployment readiness.
 
 For saved registry credentials and application secrets, create a private key file once and supply its absolute path in `INFRALITE_MASTER_KEY_FILE`. Keep this file with your recovery material outside the source tree. Docker Hub and GHCR are available by default. Set `INFRALITE_REGISTRY_HOSTS` to a comma-separated list of additional trusted HTTPS registry hosts.
 
@@ -58,7 +74,7 @@ go run ./cmd/init-key /private/path/infralite.key
 
 On a native Linux manager sharing the daemon filesystem, `INFRALITE_BIND_ROOTS` accepts a platform-separated list of approved directories for read-only workload binds. Named volumes can be selected in the application configuration. The containerized manager uses its own local image for disposable HTTP readiness probes on the workload network. For a native manager that cannot reach Docker bridge addresses, set `INFRALITE_PROBE_IMAGE` to a trusted local InfraLite image.
 
-Set `INFRALITE_COMPOSE_ROOT` to an existing absolute project directory and point the manager at the same local Docker daemon used by the Compose plugin. Import a file relative to that root or create a managed file in the console. Imported files stay under outside ownership and can be changed at their source, reviewed, and explicitly accepted. Files created by InfraLite can be replaced from the console. The supported subset includes preloaded images, argv commands, literal environment files, named volumes, local bridge networks and explicit loopback port mappings.
+Set `INFRALITE_COMPOSE_ROOT` to an existing absolute project directory and point the manager at the same local Docker daemon used by the Compose plugin. Import a file relative to that root or create a managed file in the console. Imported files stay under outside ownership and can be changed at their source, reviewed, and explicitly accepted. Files created by InfraLite can be replaced from the console. To remove a stopped service instance, open the imported project and preview removal from its container list. Applying the project can recreate the service. The supported subset includes preloaded images, argv commands, literal environment files, named volumes, local bridge networks and explicit loopback port mappings.
 
 The default image is the core build. To include the Docker CLI and Compose plugin, select the `compose` build target.
 
@@ -93,11 +109,13 @@ The connection panel provides URI, SQLAlchemy, JDBC, Npgsql, Node and shell envi
 
 ## Working documents
 
+- [Google VM installation guide](docs/INSTALL-GOOGLE-VM.md) covers release deployment, secure access, persistence, integrations and upgrades.
 - [Agent instructions](AGENTS.md) define scope and coding standards.
 - [Architecture](docs/ARCHITECTURE.md) defines runtime, storage, ownership and failure recovery.
 - [API and data contracts](docs/CONTRACTS.md) define shared behavior across features.
 - [Local verification](docs/TESTING.md) defines the developer workflow, isolated fixtures and completion criteria.
 - [Progress tracker](docs/TRACKER.md) maps every milestone to its specification.
+- [Codex prompts](docs/CODEX-PROMPTS.md#start-phase-7) include a focused M35 start and a full Phase 7 run.
 
 ## Implementation order
 
@@ -107,6 +125,8 @@ The connection panel provides URI, SQLAlchemy, JDBC, Npgsql, Node and shell envi
 4. [PostgreSQL provisioning](docs/phases/04.md) · M19–M23 · Create databases and least-privilege credentials while leaving data administration in pgAdmin.
 5. [Backup and recovery](docs/phases/05.md) · M24–M28 · Back up a populated database and prove restoration into a fresh database.
 6. [Hardening and packaging](docs/phases/06.md) · M29–M34 · Verify the integrated manager locally and prepare optional distribution.
+
+7. [Hosting management and usability](docs/phases/07.md) — M35–M45 — Improve containerized monitoring, existing workloads, Caddy, Compose and the dashboard.
 
 ## Scope decisions
 
@@ -243,3 +263,13 @@ The manual existing-release workflow prints a deployment plan only (no SSH).
 For the optional compatibility rehearsal, see [REHEARSAL.md](docs/REHEARSAL.md).
 No live VM, DNS or cloud account is required.
 
+
+## Host readings inside Docker
+
+On the Linux host build with `go build -o infralite-collector ./cmd/collector`. Run as an unprivileged service with RuntimeDirectory=infralite-host, RuntimeDirectoryMode=0755 and umask 022. Pass additional filesystem mount paths as arguments. Start before Compose and append `-f deploy/compose.metrics.yaml` to the local stack. Only the collector should write this directory. The five-second snapshot describes the collector's OS (Linux Engine VM when installed there), never the Windows desktop. No network listener or Docker permissions required. Remove the overlay to disable.
+
+Choose **Create container** from Overview or Containers. Both open the Applications draft. Review the digest and ports, save, configure storage and secrets on the draft, then preview and deploy. Caddy publication is optional. Use the active deployment link to inspect the container.
+
+Open Settings → Integrations to inspect sources and retry checks. Inventory counts indicate saved configuration only. Test actual access in the linked module. Operator environment and mounts require manager recreation.
+
+See [upgrading an existing installation](docs/INSTALL-GOOGLE-VM.md#upgrade-the-existing-installation-to-the-phase-7-working-tree) for the collector service and retaining the current data and key. For multiple Caddy installations choose a discovered inspection target, test and save it. An operator-defined INFRALITE_CADDY_CONTAINER always takes precedence. Selection alone cannot authorize changes.

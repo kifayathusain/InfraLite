@@ -62,9 +62,48 @@ paths:
       summary: Revoke the current session
       responses:
         '204': {description: Signed out}
+  /proxy/targets:
+    get:
+      summary: Discover eligible inspection targets and saved selection
+      responses:
+        '200': {description: Editable flag and optional candidates}
+    post:
+      security: [{session: [], csrf: []}]
+      summary: Test or save a read-only Caddy inspection selection
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                id: {type: string}
+                expected: {type: string}
+                save: {type: boolean}
+      responses:
+        '200': {description: Inspected version or automatic selection}
+        '409': {description: Selection changed or blocked}
+  /issues:
+    get:
+      summary: Inspect up to 200 recent issue observations
+      responses:
+        '200': {description: Items with first and last Unix seconds and nullable resolution}
+  /issues/{id}/acknowledge:
+    post:
+      security: [{session: [], csrf: []}]
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: integer}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [first], properties: {first: {type: integer}}}
+      responses:
+        '204': {description: Current occurrence acknowledged}
+        '409': {description: Refresh after recurrence or resolution}
   /overview:
     get:
-      summary: Read manager uptime, optional host gauges, daemon status, health counts and recent activity
+      summary: Read the environment mode, Docker Engine version, OS, architecture, last connection, host metrics and workload counts
       responses:
         '200': {description: Unavailable readings are null}
   /audit:
@@ -89,6 +128,10 @@ paths:
       parameters:
         - {$ref: '#/components/parameters/Limit'}
         - {$ref: '#/components/parameters/Cursor'}
+        - {in: query, name: search, schema: {type: string}}
+        - {in: query, name: state, schema: {type: string}}
+        - {in: query, name: health, schema: {type: string}}
+        - {in: query, name: ownership, schema: {enum: [discovered, operator-controlled, managed, drifted, application, compose, self]}}
       responses:
         '200': {$ref: '#/components/responses/List'}
   /containers/{id}:
@@ -97,7 +140,7 @@ paths:
     get:
       summary: Inspect a container using its full immutable ID
       responses:
-        '200': {description: Redacted details including state, ownership, mounts, networks and revision}
+        '200': {description: Redacted details with state, ownership, mounts, networks, revision and an action-to-denial-reason capabilities map}
         '404': {description: Container missing}
   /containers/{id}/actions:
     parameters:
@@ -120,6 +163,8 @@ paths:
                 expectedRevision: {type: string}
                 confirmation: {type: string}
                 confirmName: {type: string}
+                routeConfirmation: {type: string}
+                removeRoutes: {type: boolean}
                 restartPolicy: {enum: ['no', always, unless-stopped, on-failure]}
                 restartRetries: {type: integer, minimum: 0, maximum: 100}
                 memoryBytes: {type: integer, minimum: 6291456}
@@ -135,9 +180,82 @@ paths:
       - {$ref: '#/components/parameters/ID'}
     post:
       security: [{session: [], csrf: []}]
-      summary: Preview stopped container deletion with attached mounts and a two-minute confirmation
+      summary: Preview container deletion including running state, ports, mounts, Caddy routes and a two-minute confirmation
       responses:
         '200': {description: Resource identity, revision, loss and confirmation}
+  /containers/bulk-actions:
+    post:
+      security: [{session: [], csrf: []}]
+      summary: Queue start, stop or restart for up to ten exact containers
+      parameters:
+        - {$ref: '#/components/parameters/Idempotency'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action, targets]
+              properties:
+                action: {enum: [start, stop, restart]}
+                targets:
+                  type: array
+                  minItems: 1
+                  maxItems: 10
+                  items:
+                    type: object
+                    required: [id, expectedRevision]
+                    properties:
+                      id: {type: string}
+                      expectedRevision: {type: string}
+      responses:
+        '202': {description: A results array with the container ID and job ID or rejection reason for each target}
+        '422': {description: Invalid action, selection, revision or idempotency key}
+  /containers/{id}/adoption-preview:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    post:
+      security: [{session: [], csrf: []}]
+      summary: Inspect standalone identity and preview the available management levels
+      responses:
+        '200': {description: Live container summary and supported operations by level}
+        '403': {description: This ownership cannot be adopted}
+  /containers/{id}/adopt:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    post:
+      security: [{session: [], csrf: []}]
+      summary: Adopt one eligible standalone container at the chosen management level
+      parameters:
+        - {$ref: '#/components/parameters/Idempotency'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [level, expectedRevision]
+              properties:
+                level: {enum: [operator-controlled, managed]}
+                expectedRevision: {type: string}
+      responses:
+        '202': {$ref: '#/components/responses/Accepted'}
+        '409': {description: Container revision changed}
+  /containers/{id}/release:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    post:
+      security: [{session: [], csrf: []}]
+      summary: Release management while retaining Docker state
+      parameters:
+        - {$ref: '#/components/parameters/Idempotency'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ContainerRevision'}
+      responses:
+        '202': {$ref: '#/components/responses/Accepted'}
   /containers/{id}/stats:
     parameters:
       - {$ref: '#/components/parameters/ID'}
@@ -438,6 +556,96 @@ paths:
             schema: {$ref: '#/components/schemas/AppConfigUpdate'}
       responses:
         '200': {description: Request completed}
+  /apps/{id}/actions:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    post:
+      security: [{session: [], csrf: []}]
+      summary: Queue lifecycle control of the exact active deployment container
+      parameters:
+        - {$ref: '#/components/parameters/Idempotency'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action, expectedRevision]
+              properties:
+                action: {enum: [start, stop, restart, pause, resume]}
+                expectedRevision: {type: string}
+      responses:
+        '202': {$ref: '#/components/responses/Accepted'}
+        '403': {description: Ownership or access forbids the operation}
+        '409': {description: Target revision or state changed, or the target is busy}
+  /apps/{id}/remove-preview:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    post:
+      security: [{session: [], csrf: []}]
+      summary: Preview removal of the active container while retaining the application
+      responses:
+        '200': {description: Current identity, revision, impact and confirmation evidence}
+        '409': {description: Target state conflicts with deletion}
+  /apps/{id}/remove:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    post:
+      security: [{session: [], csrf: []}]
+      summary: Queue confirmed removal of the active deployment container
+      parameters:
+        - {$ref: '#/components/parameters/Idempotency'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action, expectedRevision, confirmation, confirmName]
+              properties:
+                action: {enum: [remove]}
+                expectedRevision: {type: string}
+                confirmation: {type: string}
+                confirmName: {type: string}
+                removeRoutes: {type: boolean}
+                routeConfirmation: {type: string}
+      responses:
+        '202': {$ref: '#/components/responses/Accepted'}
+        '403': {description: Ownership or access forbids the operation}
+        '409': {description: Target revision or state changed, or the target is busy}
+  /apps/{id}/delete-preview:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    post:
+      security: [{session: [], csrf: []}]
+      summary: Preview application deletion with deployment containers and managed route dependencies
+      responses:
+        '200': {description: Current identity, revision, impact and confirmation evidence}
+        '409': {description: Target state conflicts with deletion}
+  /apps/{id}/delete:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    post:
+      security: [{session: [], csrf: []}]
+      summary: Queue confirmed application deletion while preserving persistent Docker resources
+      parameters:
+        - {$ref: '#/components/parameters/Idempotency'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expectedRevision, confirmName, evidence]
+              properties:
+                expectedRevision: {type: integer, minimum: 1}
+                confirmName: {type: string}
+                evidence: {type: string}
+                removeRoutes: {type: boolean}
+      responses:
+        '202': {$ref: '#/components/responses/Accepted'}
+        '403': {description: Ownership or access forbids the operation}
+        '409': {description: Target revision or state changed, or the target is busy}
   /apps/{id}/config-preview:
     parameters:
       - {$ref: '#/components/parameters/ID'}
@@ -604,6 +812,48 @@ paths:
             schema: {$ref: '#/components/schemas/ComposeEdit'}
       responses:
         '200': {description: Request completed}
+  /projects/{id}/remove-preview:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    post:
+      security: [{session: [], csrf: []}]
+      summary: Preview removal of one stopped member of an unchanged imported Compose project
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [containerId, expectedRevision]
+              properties:
+                containerId: {type: string}
+                expectedRevision: {type: integer, minimum: 1}
+      responses:
+        '200': {description: Exact container, mount and port summary, revision, impact and confirmation}
+        '409': {description: Target is running or the project changed}
+  /projects/{id}/remove:
+    parameters:
+      - {$ref: '#/components/parameters/ID'}
+    post:
+      security: [{session: [], csrf: []}]
+      summary: Queue removal of the exact confirmed stopped Compose container
+      parameters:
+        - {$ref: '#/components/parameters/Idempotency'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [containerId, expectedRevision, confirmation, confirmName]
+              properties:
+                containerId: {type: string}
+                expectedRevision: {type: integer, minimum: 1}
+                confirmation: {type: string}
+                confirmName: {type: string}
+      responses:
+        '202': {$ref: '#/components/responses/Accepted'}
+        '409': {description: Project or container state changed}
   /projects/{id}/actions:
     parameters:
       - {$ref: '#/components/parameters/ID'}
@@ -1117,6 +1367,11 @@ components:
               items: {type: array, items: {type: object}}
               nextCursor: {type: string}
   schemas:
+    ContainerRevision:
+      type: object
+      required: [expectedRevision]
+      properties:
+        expectedRevision: {type: string}
     ProxyProposal:
       type: object
       required: [action, route]
@@ -1222,6 +1477,13 @@ components:
           properties:
             path: {type: string}
             timeoutSeconds: {type: integer}
+        dockerHealth:
+          type: object
+          required: [path, timeoutSeconds]
+          description: Optional HTTP health check inside the image using wget. Separate from deployment readiness.
+          properties:
+            path: {type: string}
+            timeoutSeconds: {type: integer, minimum: 1, maximum: 30}
         env:
           type: array
           items:

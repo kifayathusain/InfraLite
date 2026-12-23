@@ -254,3 +254,26 @@ instead of just reopening a prepared database:
 This kills its own child test worker after one marker write and verifies
 persisted job state/no duplicate side effect. It does not kill or mutate a
 real Docker, Caddy or PostgreSQL provider operation.
+
+## Phase 7 verification
+
+Use the [milestone acceptance cases](phases/07.md) and [existing-host rehearsal](REHEARSAL.md). Start from a populated disposable Docker context. Never use production resources or real credentials.
+
+1. Exercise deterministic samples and failures first. Build the web assets before Go checks. Run affected tests, Go vet, frontend lint, typecheck, build and browser tests. Record exact commands and distinguish fake, native and containerized results.
+2. Run the manager in Docker with and without the configured host source. Compare samples with independent Linux readings over matching intervals and document tolerances. On Docker Desktop identify the Linux VM separately from Windows. Record idle and polling overhead.
+3. Test discovered and controlled resources separately. Exercise stale IDs, CSRF, self-protection, failed jobs and rollback. Verify existing routes and persistent markers before and after each mutation. Use separate fixtures for Caddyfile and API authority.
+4. Run the UI journeys at 360, 768 and 1440 px in both themes. Check keyboard focus, actionable errors and retry. Include a running unhealthy service and a disconnected integration.
+5. Record evidence and gaps per ID. If Docker is unavailable, continue independent tests and leave real Docker acceptance unverified. Clean up by fixture identity only.
+
+### Windows Phase 7 regression
+
+Use the repo Go toolchain if Go is absent on PATH. Set TEMP and TMP to an existing writable project-local temporary directory for canonical fixture paths. Set INFRALITE_BROWSER_CHANNEL=chrome and INFRALITE_BACKUP_UI_FIXTURE=1, then run npm.cmd --prefix web run build and npm.cmd --prefix web test. The PostgreSQL journey requires its own dedicated database fixture and separate bootstrap state. The Linux rehearsal is documented in REHEARSAL.md.
+
+
+### Phase 7 corrective acceptance
+
+On Windows use the repository Go toolchain if needed and set `TEMP` and `TMP` to `.local/gotmp` using an absolute path. Build the frontend before running Playwright with `INFRALITE_BROWSER_CHANNEL=chrome`. Set `INFRALITE_TEST_ONLY_DEMO=1` for the Phase 7 console suite. It covers inventory and confirmation dialogs, app runtime and removal, and light/dark overflow at 360, 768 and 1440 pixels.
+
+With an authorized disposable Docker Desktop context, set `INFRALITE_TEST_DOCKER_SOCKET=npipe:////./pipe/dockerDesktopLinuxEngine` and `INFRALITE_TEST_DOCKER_IMAGE=caddy:2.10-alpine` for `go test -count=1 -v -run '^TestLocalDockerFixture$' ./internal/docker` and `go test -count=1 -v -run '^TestLocalComposePlugin$' ./internal/compose`. Preload the fixture image. These tests use uniquely identified resources and verify cleanup by live test labels. The application Engine fixture runs on Linux with bridge reachability and tests HTTP readiness, runtime actions, retained configuration, redeployment and deletion.
+
+The Docker health fixture uses `INFRALITE_TEST_HTTP_IMAGE=caddy:2.10-alpine` and `go test -count=1 -v -run '^TestLocalHTTPHealthCheck$' ./internal/docker`. The test checks that Docker reports healthy after running the configured inside-container HTTP probe.

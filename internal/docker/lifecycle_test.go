@@ -5,11 +5,41 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/kifayathusain/InfraLite/internal/platform"
 )
+
+func TestRemovalGuardsWithValidConfirmation(t *testing.T) {
+	s := NewService(NewDemo(), "demo")
+	s.confirmKey = platform.RandomToken()
+	c := Container{ID: demoContainer, Name: "fixture", State: "exited", Ownership: "managed"}
+	c.Revision = revision(c)
+	a := Change{Action: "remove", ExpectedRevision: c.Revision, ConfirmName: c.Name, Confirmation: s.confirmation(platform.Administrator, "remove", c.ID, c.Revision)}
+	if err := s.validateChange(t.Context(), platform.Administrator, c, a); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"self", "compose", "replacement", "drifted", "discovered", "operator-controlled"} {
+		t.Run(kind, func(t *testing.T) {
+			target := c
+			switch kind {
+			case "compose":
+				target.ComposeProject = "external"
+			case "replacement":
+				target.ID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+			default:
+				target.Ownership = kind
+			}
+			target.Revision = revision(target)
+			if err := s.validateChange(t.Context(), platform.Administrator, target, a); err == nil {
+				t.Fatal("accepted protected target")
+			}
+		})
+	}
+}
 
 func TestLifecycleAndPreservedVolume(t *testing.T) {
 	ctx := context.Background()
@@ -124,5 +154,53 @@ func TestDemoLogCancellation(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("cancelled log reader remained open")
+	}
+}
+
+func TestBulkLifecycleReturnsIndependentResults(t *testing.T) {
+	ctx := t.Context()
+	db, err := platform.OpenState(ctx, platform.Config{Mode: "demo", DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	demo := NewDemo()
+	s := NewService(demo, "demo")
+	s.EnableLifecycle(db, demo, nil, func(err error) { t.Error(err) })
+	selfID := strings.Repeat("3", 64)
+	self, err := s.current(ctx, selfID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	managed, err := s.current(ctx, demoContainer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(map[string]any{"action": "start", "targets": []map[string]string{
+		{"id": managed.ID, "expectedRevision": managed.Revision},
+		{"id": self.ID, "expectedRevision": self.Revision},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func() []bulkResult {
+		t.Helper()
+		r := httptest.NewRequest("POST", "/containers/bulk-actions", strings.NewReader(string(body)))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Idempotency-Key", "bulk-lifecycle-fixture")
+		w := httptest.NewRecorder()
+		s.bulk(w, r)
+		var out struct{ Results []bulkResult }
+		if w.Code != 202 || json.Unmarshal(w.Body.Bytes(), &out) != nil || len(out.Results) != 2 {
+			t.Fatalf("bulk response %d %s", w.Code, w.Body)
+		}
+		return out.Results
+	}
+	first := run()
+	if first[0].JobID == "" || first[0].Error != "" || first[1].JobID != "" || first[1].Error == "" {
+		t.Fatalf("missing independent result: %+v", first)
+	}
+	if replay := run(); replay[0].JobID != first[0].JobID {
+		t.Fatalf("bulk retry changed the queued job: %+v", replay)
 	}
 }

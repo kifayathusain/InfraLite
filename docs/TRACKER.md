@@ -1,6 +1,8 @@
 # InfraLite implementation tracker
 
-**Next work** — Continue with M27 restore wizard, then finish M28 and the Phase 6 milestones. Phases 5 and 6 are Partial.
+**Phase 7 start** — Use the [explicit Phase 7 prompt](CODEX-PROMPTS.md#start-phase-7) to begin with [M35](phases/07.md#m35). Prioritize M35–M40, then M41–M45. See verification notes below.
+
+**Default resume** — M27 remains the earliest incomplete milestone. M27–M34 remain partial and can be resumed separately.
 
 | ID | Phase | Deliverable | Status | Evidence or gap |
 |---|---|---|---|---|
@@ -38,6 +40,17 @@
 | [M32](phases/06.md#m32) | 6 | Resource measurements | Partial | [Verification](#m32-verification) |
 | [M33](phases/06.md#m33) | 6 | Build and distribution | Partial | [Verification](#m33-verification) |
 | [M34](phases/06.md#m34) | 6 | Compatibility rehearsal | Partial | [Verification](#m34-verification) |
+| [M35](phases/07.md#m35) | 7 | Docker-compatible host monitoring | Partial | Critical priority |
+| [M36](phases/07.md#m36) | 7 | Dashboard and resource charts | Partial | Critical priority |
+| [M37](phases/07.md#m37) | 7 | Container actions and existing workloads | Corrective scope verified | [Corrective verification](#phase-7-corrective-verification) |
+| [M38](phases/07.md#m38) | 7 | Simplified container creation and deployment | Corrective scope verified | [Corrective verification](#phase-7-corrective-verification) |
+| [M39](phases/07.md#m39) | 7 | Caddy connection wizard | Partial | Critical priority |
+| [M40](phases/07.md#m40) | 7 | Existing routes and certificates | Partial | Critical priority |
+| [M41](phases/07.md#m41) | 7 | Compose discovery and management | Partial | High priority |
+| [M42](phases/07.md#m42) | 7 | Responsive navigation and visual redesign | Partial | High priority |
+| [M43](phases/07.md#m43) | 7 | Centralized integration settings | Partial | High priority |
+| [M44](phases/07.md#m44) | 7 | Health alerts and diagnostics | Partial | High priority |
+| [M45](phases/07.md#m45) | 7 | Existing-host end-to-end verification | Partial | High priority |
 
 ## Work log
 
@@ -193,6 +206,12 @@ Added `internal/postgres/connections.go`, reauthentication in `internal/platform
 
 2026-12-21 — Added `restore.go` and PostgreSQL adapter methods to check the live cluster, reject older target/client versions and create a fresh recorded database. Uses `pg_restore --exit-on-error --single-transaction --no-owner --no-privileges` against trusted local archives only. Added deterministic compatibility and failure tests and opt-in `TestLocalPostgresBackupRestore` for rows, indexes, foreign keys and sequence behavior. The first test run failed at the prerequisite archive hard link; rerun was blocked. Real restore, grants remapping, uploaded/GCS archive inputs, extension/target storage preflight and existing-target replacement are not complete. Status Partial.
 
+2026-12-23 — Ran the M27 suite in a uniquely labeled, network-disabled `postgres:18-alpine` fixture on Docker Desktop with PostgreSQL 18.6, matching client tools and no published ports. Built with `GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -c -o .local/m27-restore-linux.test ./internal/backups`. Copied the binary into the fixture and ran `docker --context desktop-linux exec --user postgres --env INFRALITE_TEST_PG_HOST=127.0.0.1 <fixture-id> /tmp/m27-restore.test '-test.v' '-test.count=1' '-test.run=^(TestLocalPostgresBackupRestore|TestM27.*)$'`.
+
+- `TestLocalPostgresBackupRestore` passed in 8.37 seconds. A real `pg_dump` archive was published and restored by `pg_restore` into a fresh database. The test verified two joined rows, the named index, the foreign key and the next identity value of 3. The current archive finalization uses a same-directory rename. The historical hard-link failure did not recur.
+- `TestM27RestoreOnlyFresh`, `TestM27CloudRestore` and `TestM27TrustedImport` also passed. These cover older-target rejection and restore failure recovery, exact-generation and checksum checks against a fake GCS endpoint, and trusted import checksum validation with fixture tools.
+- Corrected the Docker copy destination quoting, verified fixture identity before stopping it, and confirmed auto-removal. No application code change was needed. M27 remains Partial. Real uploaded and cloud-archive restores, grant remapping, extension and target storage preflight, and existing-target replacement remain outside this verification.
+
 ### M28 verification
 
 2026-12-21 — Added `sets.go`, migration 00018, approved regular-file selection, checked logical archive, optional consistent SQLite snapshot, manifest and staged checksum verification. The fixture includes a marker, traversal rejection and missing-artifact check. Initial run failed at the prerequisite archive hard link; rerun blocked. Named-volume collection, app quiescence/resume and a complete isolated database + file recovery rehearsal remain pending; files are staged separately and the master key must be recovered separately. Status Partial.
@@ -257,3 +276,65 @@ These entries record the follow-up implementation. See the individual milestone 
 - **M28:** Added set restore job and UI using the checked staged archive, not the original file. `TestM28RestoreFromStagedSet` passed after deleting the original archive; verified the staged file marker and adapter restore invocation. Files stay in staging for operator review. Named-volume discovery, coordinated quiesce/resume, and full real application recovery remain unimplemented/unverified. Never copies live PGDATA.
 - **Regression:** `go test -count=1 ./internal/backups ./cmd/recover-artifact` passed (4.721s/5.752s). `go test -count=1 ./cmd/... ./internal/...` passed all executable package suites except Compose, whose test binary was initially blocked by Windows Application Control; subsequent `go test -count=1 ./internal/backups ./internal/compose` passed both (7.001s/3.959s), including trusted import. Earlier isolated backup test launch was also blocked, followed by observed passes. `npm.cmd --prefix web run build` and `npm.cmd --prefix web run lint` passed after the new UI/import flow. `go vet ./cmd/... ./internal/...` passed. No live host, credential, cloud account, publish or deployment touched.
 - **Phase 6:** No new acceptance status claimed. Full-duration resource benchmarks and the release and rehearsal checks remain pending.
+
+## Phase 7 implementation and verification (2026-12-22)
+
+Partial means implementation landed but some acceptance cases are outstanding. Later regression results below supersede intermediate failures.
+
+- **M35** cmd/collector, cmd/server, internal/docker/overview, web/src/Overview and deploy/compose.metrics.yaml. go test ./internal/docker ./cmd/collector passed including TestSnapshot. docker version denied on desktop-linux pipe. Linux comparison pending. Next M36.
+
+- **M36** internal/docker/sampling.go and Overview.tsx. go test ./internal/docker passed including history eviction, npm.cmd --prefix web run typecheck clean. Rate and ranking browser checks pending. Next M37.
+
+- **M37** internal/docker and Inventory.tsx, ContainerActions.tsx. go test ./internal/docker and npm.cmd --prefix web run typecheck passed. Page-local search/sort, row details and sequential bulk submission. Real restart, retention and mixed results pending. Next M38.
+
+- **M38** Applications.tsx, Inventory.tsx, Overview.tsx share draft and deployment history. npm.cmd --prefix web run typecheck clean. go test ./internal/applications blocked twice by Windows Application Control. Local HTTP deployment unverified. Next M39.
+
+- **M39** internal/docker/caddy.go, internal/proxy/service.go, Proxy.tsx. Added connection test and deployment-selected authority diagnostics. go test ./internal/proxy compiled but Windows blocked launch. Private writes pending. See saved selection follow-up below. Next M40.
+
+- **M40** internal/proxy and Proxy.tsx. go test ./internal/proxy ./internal/applications passed on retry including private inspection, single-file upstream and local TLS fixture. npm.cmd --prefix web run build passed. No private API writes or real Caddy restart verified. Next M41.
+
+- **M41** internal/compose and Compose.tsx. go test ./internal/compose and npm.cmd --prefix web run typecheck passed. Import preview checks redaction, drift and no adoption before save. Real service isolation pending. Next M42.
+
+- **M42** App.tsx, style.css, tests/console.spec.ts. npm.cmd --prefix web run build passed. Edge Playwright started for three widths, two themes and focus return. Complete contrast and all-route coverage pending. Next M43.
+
+- **M43** Settings.tsx, App.tsx and Overview.tsx reuse authenticated read endpoints and link to existing credential forms. npm.cmd --prefix web run lint and typecheck passed. Actual integration recovery pending. Next M44.
+
+- **M44** Migration 00023, platform/issues.go, Docker sampling, proxy probes, jobs and Issues.tsx. go test ./internal/platform ./internal/docker ./internal/proxy ./cmd/server passed except proxy launch blocked by Application Control. Controlled-clock threshold and recurrence tests passed. npm.cmd --prefix web run build passed. Real alert recovery pending. Next M45.
+
+- **M45** web/rehearsal.mjs, deploy/rehearsal/workloads, docs/REHEARSAL.md and web/tests/console.spec.ts. node --check web/rehearsal.mjs and docker compose config --quiet for both rehearsal manifests and demo + local + metrics overlays produced no errors. docker --context desktop-linux version denied Engine pipe. No populated rehearsal, live host comparison or M32 overhead measurements. Next M35 real acceptance and outstanding Phase 7 gaps.
+
+### Phase 7 follow-up and final regression
+
+- M35 added deploy/infralite-collector.service and upgrade steps in INSTALL-GOOGLE-VM.md. The collector reads its own Linux OS. Do not infer Windows host metrics from a Docker Desktop VM. Linux cross-builds of cmd/collector and cmd/server succeeded with GOOS=linux CGO_ENABLED=0. No host runtime comparison performed.
+- M36, M37, M38, M42 and M43 browser evidence includes real Chrome rendering of dashboard rates, reset suppression, ranking, degraded Docker, inventory search, both creation entry points sharing one URL, deployment, settings, drawer Escape/focus return and Overview overflow at 360/768/1440 in both system themes. Browser data came from the Go demo and deterministic API fixtures. No real Docker lifecycle evidence. Search and sort are scoped to the current page. Bulk actions use individual jobs. Draft storage and encrypted variables follow save. Settings counts are inventory evidence only.
+- M39 and M40 added internal/proxy/selection.go and selection_test.go, Caddy candidate discovery in internal/docker/caddy.go and the Proxy.tsx selection form. TestInspectionSelection passed for no-save tests, persistence across service construction, stale revisions, read-only access and environment precedence. Selection uses existing SQLite settings. Caddyfile edits use existing revision and probe flows. Private Admin API writes remain unimplemented because exclusive writer and restart durability cannot be established by live JSON inspection. Existing single-file binds remain inspection only. No expired-certificate fixture or real two-site restart observed.
+- M44 uses migration 00023. Tests cover sustained crossings, missing data, acknowledgement, resolution and recurrence. Health is independent of Caddy write access. Failed jobs remain historical. Certificate monitoring checks up to 12 observed hosts per cycle. The real M45 helper includes a controlled health failure and recovery, Compose marker and sibling checks and manager restart. It was syntax-checked only.
+- Final `go test ./cmd/... ./internal/...` passed (exit 0, some cached). Earlier Windows Application Control denials were intermittent. `go vet ./cmd/... ./internal/...` passed. `npm.cmd --prefix web run lint` and `npm.cmd --prefix web run build` passed. Edge failed to launch, an earlier Chrome run used an older embedded build, and a later run failed at domain configuration. With freshly built assets, TMP and TEMP set to the local Go temp directory, INFRALITE_BROWSER_CHANNEL=chrome and INFRALITE_BACKUP_UI_FIXTURE=1, `npm.cmd --prefix web test` passed 5 tests in Chrome and skipped one opt-in PostgreSQL journey. No private PostgreSQL fixture was supplied.
+- `docker compose -f deploy/rehearsal/compose.yaml config --quiet` and the equivalent for deploy/rehearsal/workloads/compose.yaml passed. With INFRALITE_DOCKER_GID=999, `docker compose -f deploy/compose.yaml -f deploy/compose.local.yaml -f deploy/compose.metrics.yaml config --quiet` passed. These are configuration checks only. No Docker resources were created or mutated. No idle or polling overhead measured. Next acceptance work starts with M35 on an isolated Linux Engine, followed by the outstanding cases above. No publish, push, VM access or deployment.
+
+### Phase 7 Docker Desktop retry
+
+- Both local contexts rejected Docker API access. The workspace approval policy rejected escalation for docker --context desktop-linux version. With INFRALITE_TEST_DOCKER_SOCKET=npipe:////./pipe/dockerDesktopLinuxEngine and INFRALITE_TEST_DOCKER_IMAGE=alpine:3.23, go test -count=1 -run '^TestLocalDockerFixture$' -v ./internal/docker failed on initial image lookup before mutation. M35 and M45 still need an accessible isolated Linux daemon.
+- M37 internal/docker/lifecycle_test.go added removal checks for self, Compose, replaced, drifted, discovered and controlled targets. M40 internal/proxy/probe_test.go added a local expired TLS fixture with wrong-host and unavailable-listener checks. In go test -count=1 ./internal/docker ./internal/proxy the Docker package passed. Windows Application Control blocked proxy test launch including standalone and focused retries. New TLS case unverified. go vet ./internal/docker ./internal/proxy passed.
+
+### Phase 7 corrective verification
+
+2026-12-22. M37 and M38 reopened because the Phase 7 inventory still excluded active application containers from lifecycle actions. Compose labels and explicit standalone adoption now exercise separate ownership checks.
+
+| ID | Implementation and observed evidence |
+| --- | --- |
+| M37.1 | `internal/docker/control.go`, `bulk.go`, `internal/applications/runtime.go`, `internal/compose/container.go` and server wiring. Burst size is limited to ten. `TestBulkLifecycleReturnsIndependentResults` passed with an accepted target, protected target and idempotent replay. |
+| M37.2 | Existing `resources` records store full ID, chosen level and a baseline digest. No schema migration. Docker Desktop `TestLocalDockerFixture` passed against an unlabeled Caddy/Alpine container with stop, start, restart, full adoption, release while running, re-adoption, resource updates and retained volume data. |
+| M37.3 | `web/src/Inventory.tsx`, `ContainerActions.tsx` and `resources.ts` add server-side filters before pagination, direct row actions, bounded bulk results and native dialogs. The Chrome console suite passed with 360/768/1440 px checks in light and dark themes. |
+| M37.4 | Docker previews bind confirmation to the actor, identity and revision. Running removal stops first. InfraLite-managed Caddy route cleanup is optional for eligible standalone and app containers. The project-scoped Compose job previews and removes one stopped member. The Docker fixture read its volume marker after removal and Chrome exercised confirmation cancellation. |
+| M38.1 | `internal/applications/delete.go`, `runtime.go` and `web/src/Applications.tsx`. `TestLocalApplicationEngine` passed against Docker Desktop from a disposable Linux Go container. It covered HTTP readiness, stop/start/restart/pause/resume, removal with configuration retained, redeployment and deletion. |
+| M38.2 | The quick flow deploys through the same draft and deployment jobs. The advanced flow saves the draft before editing variables, encrypted secrets and storage. Chrome verified quick deploy and redeploy. Docker HTTP health check configuration is available for images that have wget. `TestLocalHTTPHealthCheck` passed in 7.95 seconds on Docker Desktop against Caddy Alpine. |
+| M38.3 | `internal/docker/overview.go`, `web/src/Overview.tsx`, and the Compose files add mode and Engine diagnostics. Chrome verified the persistent demo banner and connection retry with a deterministic unavailable response. Local and release-plus-local Compose syntax checks passed. Rendered Compose configuration showed demo on 127.0.0.1:9090 with `state` and local on 127.0.0.1:9091 with `local-state`. |
+| M38.4 | `docs/openapi.yaml` parsed with js-yaml. Routes are registered in the authenticated, CSRF-protected router. Browser and Go tests exercise rejected actions and job idempotency. |
+| M38.5 | Docker Desktop 29.10.2 supplied the real fixtures. Chrome used the Go demo fixture and verified both themes and mobile/desktop navigation. `TestLocalComposePlugin` passed against Docker Desktop. It imported an external two-service project, restarted and stopped/started one service, rejected direct removal and removed the stopped member through the project. The other member kept its original runtime identity. |
+
+Commands include `go test -count=1 -v -run '^TestLocalDockerFixture$' ./internal/docker`, `go test -count=1 -v -run '^TestLocalApplicationEngine$' ./internal/applications` on Linux, `go vet ./cmd/... ./internal/...`, and `npm.cmd --prefix web run typecheck`, `lint`, `build`, and `test` with `INFRALITE_BROWSER_CHANNEL=chrome` and `INFRALITE_TEST_ONLY_DEMO=1`. The Windows full Go attempt was affected by Application Control executable launch failures. No existing Docker workload or production host was changed.
+
+The final Linux `go test ./cmd/... ./internal/...` and `go vet ./cmd/... ./internal/...` passed. The final frontend lint and build passed, including the build’s TypeScript check. The final Chrome rerun passed both tests (45.8 seconds), including standalone and application Caddy cleanup in the demo and preservation of an unrelated route during app deletion. The full browser suites for PostgreSQL and backups were outside this corrective fixture. The local Docker Desktop instructions use a separate project and loopback port. The Linux upgrade guide preserves the existing data and key.
+
+The Caddy route cleanup acceptance used the demo Caddy fixture. Real Caddy reloads and the Linux VM upgrade remain unverified. The next planned Phase 7 milestone is M39.

@@ -26,6 +26,8 @@ type Workload struct {
 	RestartPolicy                                        string
 	MemoryBytes, NanoCPUs                                int64
 	Environment                                          []string
+	HealthPath                                           string
+	HealthTimeout                                        int
 	Mounts                                               []WorkloadMount
 }
 type WorkloadMount struct {
@@ -53,6 +55,12 @@ func (e *Engine) CreateWorkload(ctx context.Context, w Workload) (string, error)
 	}
 	port := network.MustParsePort(strconv.Itoa(w.InternalPort) + "/tcp")
 	cfg := &container.Config{Image: w.ImageID, Env: w.Environment, Labels: map[string]string{appLabel: w.AppID, deploymentLabel: w.DeploymentID}, ExposedPorts: network.PortSet{port: {}}}
+	if w.HealthPath != "" {
+		cfg.Healthcheck = &container.HealthConfig{
+			Test:     []string{"CMD", "wget", "-q", "-O", "/dev/null", "-T", strconv.Itoa(w.HealthTimeout), "http://127.0.0.1:" + strconv.Itoa(w.InternalPort) + w.HealthPath},
+			Interval: 30 * time.Second, Timeout: time.Duration(w.HealthTimeout) * time.Second, Retries: 3, StartPeriod: 10 * time.Second,
+		}
+	}
 	host := &container.HostConfig{NetworkMode: container.NetworkMode(w.NetworkID), RestartPolicy: container.RestartPolicy{Name: container.RestartPolicyMode(w.RestartPolicy)}, Resources: container.Resources{Memory: w.MemoryBytes, NanoCPUs: w.NanoCPUs}}
 	if w.HostPort > 0 {
 		host.PortBindings = network.PortMap{port: {{HostIP: netip.MustParseAddr("127.0.0.1"), HostPort: strconv.Itoa(w.HostPort)}}}
@@ -184,11 +192,17 @@ func (d *Demo) CreateWorkload(_ context.Context, w Workload) (string, error) {
 	if _, ok := d.networks[w.NetworkID]; !ok {
 		return "", ErrMissing
 	}
-	var mounts []Mount
+	mounts := make([]Mount, 0, len(w.Mounts))
 	for _, m := range w.Mounts {
-		mounts = append(mounts, Mount{Type: m.Type, Name: m.Source, Destination: m.Target, Writable: !m.ReadOnly})
+		mount := Mount{Type: m.Type, Destination: m.Target, Writable: !m.ReadOnly}
+		if m.Type == "bind" {
+			mount.sourceID = digest(m.Source)
+		} else {
+			mount.Name = m.Source
+		}
+		mounts = append(mounts, mount)
 	}
-	d.containers[id] = Container{ID: id, Name: w.Name, State: "created", Image: w.ImageID, ImageID: w.ImageID, Ownership: "application", NetworkIDs: []string{w.NetworkID}, Mounts: mounts, RestartPolicy: w.RestartPolicy, MemoryBytes: w.MemoryBytes, NanoCPUs: w.NanoCPUs, appID: w.AppID}
+	d.containers[id] = Container{ID: id, Name: w.Name, State: "created", Image: w.ImageID, ImageID: w.ImageID, Ownership: "application", NetworkIDs: []string{w.NetworkID}, Mounts: mounts, RestartPolicy: w.RestartPolicy, MemoryBytes: w.MemoryBytes, NanoCPUs: w.NanoCPUs, appID: w.AppID, AppID: w.AppID, deploymentID: w.DeploymentID, Health: "none"}
 	return id, nil
 }
 func (d *Demo) Workload(_ context.Context, id WorkloadIdentity) (WorkloadView, error) {

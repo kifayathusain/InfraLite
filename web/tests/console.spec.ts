@@ -18,6 +18,35 @@ test('administrator and deployment journeys (demo fixture)', async ({ page, requ
   await page.getByRole('button', { name: 'Create administrator' }).click()
   await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible()
   await expect(page.getByText('Demo fixture')).toBeVisible()
+  await expect(page.getByRole('complementary', { name: 'Environment' })).toContainText('Demo Mode')
+  const csrf = (await (await page.request.get('/api/v1/session')).json()).csrfToken as string
+  const self = '/api/v1/containers/' + '3'.repeat(64)
+  const selfRevision = (await (await page.request.get(self)).json()).revision
+  const headers = () => ({ Origin: new URL(page.url()).origin, 'X-CSRF-Token': csrf, 'Idempotency-Key': crypto.randomUUID() })
+  expect((await request.post(self + '/actions', { data: { action: 'stop', expectedRevision: selfRevision } })).status()).toBe(401)
+  expect((await page.request.post(self + '/actions', { data: { action: 'stop', expectedRevision: selfRevision } })).status()).toBe(403)
+  expect((await page.request.post(self + '/actions', { headers: headers(), data: { action: 'stop', expectedRevision: selfRevision } })).status()).toBe(403)
+  expect((await page.request.post(self + '/remove-preview', { headers: headers() })).status()).toBe(403)
+  const demo = '/api/v1/containers/' + '1'.repeat(64)
+  const demoRevision = (await (await page.request.get(demo)).json()).revision
+  expect((await page.request.post(demo + '/actions', { headers: headers(), data: { action: 'remove', expectedRevision: demoRevision } })).status()).toBe(409)
+  expect((await page.request.post(demo + '/actions', { headers: headers(), data: { action: 'start', expectedRevision: '0'.repeat(64) } })).status()).toBe(409)
+
+  for(const width of [360,768,1440]){
+    await page.setViewportSize({width,height:800})
+    for(const colorScheme of ['light','dark'] as const){
+      await page.emulateMedia({colorScheme})
+      expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true)
+    }
+    if(width<901){
+      const menu=page.getByRole('button',{name:'Menu',exact:true})
+      await menu.click()
+      await expect(page.getByRole('dialog').locator('[aria-current]')).toHaveText('Overview')
+      await page.keyboard.press('Escape')
+      await expect(menu).toBeFocused()
+    }
+  }
+  await expect(page.getByRole('link',{name:'Integration setup'})).toHaveAttribute('href','/settings')
   const beforeHidden = overviewRequests
   await page.evaluate(() => {
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
@@ -32,7 +61,38 @@ test('administrator and deployment journeys (demo fixture)', async ({ page, requ
   await page.clock.runFor(11_000)
   await expect.poll(() => overviewRequests).toBeGreaterThan(beforeHidden)
   expect(overviewRequests).toBeLessThanOrEqual(beforeHidden + 2)
+  await page.getByRole('link',{name:'Integration setup'}).click()
+  await expect(page.getByRole('heading',{name:'Integrations'})).toBeVisible()
+  await expect(page.getByText('Apply configured')).toBeVisible()
+  await page.getByRole('link',{name:'Health issues'}).click()
+  await expect(page.getByText('No recorded issues.')).toBeVisible()
+  await page.goto('/')
   await page.getByRole('link', { name: 'View containers' }).click()
+  const inventory = '/containers'
+  await expect(page.getByRole('complementary', { name: 'Environment' })).toContainText('Demo Mode')
+  for (const width of [360, 768, 1440]) {
+    await page.setViewportSize({ width, height: 800 })
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme })
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    }
+  }
+  await page.getByRole('button', { name: 'More actions for external-echo' }).click()
+  await page.getByRole('button', { name: 'Manage ownership' }).click()
+  const adoption = page.getByRole('dialog', { name: 'Adoption preview' })
+  await adoption.getByLabel('Management level').selectOption('operator-controlled')
+  await adoption.getByRole('button', { name: 'Confirm adoption' }).click()
+  await expect(page.getByRole('row').filter({ hasText: 'external-echo' })).toContainText('operator-controlled')
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: 'Start external-echo', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Stop external-echo', exact: true })).toBeEnabled()
+  await page.getByRole('button', { name: 'Restart external-echo', exact: true }).click()
+  await expect(page.getByRole('row').filter({ hasText: 'external-echo' }).getByRole('status')).toContainText('Operation completed')
+  await page.getByRole('button', { name: 'Stop external-echo', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Start external-echo', exact: true })).toBeEnabled()
+  await page.goto(inventory)
+  await page.getByLabel('Search containers').fill('demo-echo')
+  await expect(page.getByRole('link',{name:'Create container'})).toHaveAttribute('href','/apps?create=1')
   await page.getByRole('link', { name: 'demo-echo' }).click()
   await expect(page.getByRole('heading', { name: 'demo-echo' })).toBeVisible()
   await page.getByRole('button', { name: 'Start', exact: true }).click()
@@ -106,6 +166,16 @@ test('administrator and deployment journeys (demo fixture)', async ({ page, requ
   await page.getByRole('button', { name: 'Preview rollback' }).click()
   await page.getByRole('button', { name: 'Apply rollback' }).click()
   await expect(page.getByRole('listitem').filter({ hasText: 'active · Revision 3' })).toBeVisible()
+  const appURL = page.url()
+  const containerURL = await page.getByRole('link', { name: 'Container', exact: true }).getAttribute('href')
+  expect(containerURL).toBeTruthy()
+  await page.goto(containerURL!)
+  await page.getByRole('button', { name: 'Stop', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Start', exact: true })).toBeEnabled()
+  await page.goto(appURL)
+  await expect(page.getByRole('status').filter({ hasText: /^Stopped$/ })).toBeVisible()
+  await page.getByRole('button', { name: 'Start', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Restart', exact: true })).toBeEnabled()
   await page.getByRole('link', { name: 'Compose', exact: true }).click()
   await expect(page.getByText('Compose v2 is unavailable.', { exact: false })).toBeVisible()
   await page.getByRole('button', { name: 'Create project' }).click()
@@ -120,6 +190,8 @@ test('administrator and deployment journeys (demo fixture)', async ({ page, requ
   await expect(page.getByRole('alert')).toContainText('referenced')
   await page.getByRole('link', { name: 'Applications', exact: true }).click()
   await page.getByRole('link', { name: 'browser-app' }).click()
+  const check=await (await page.request.get('/api/v1/proxy/routes')).json()
+  expect(check.applyConfigured, JSON.stringify(check.diagnostics)).toBe(true)
   const publish = async (hostname: string) => {
     await page.getByLabel('Primary domain').fill(hostname)
     await page.getByLabel('Domain HTTPS').selectOption('http')
@@ -146,6 +218,51 @@ test('administrator and deployment journeys (demo fixture)', async ({ page, requ
   await expect(page.getByRole('heading', { name: 'Preview for gui.test' })).toBeVisible()
   await page.getByRole('button', { name: 'Apply confirmed changes' }).click()
   await expect(page.getByRole('button', { name: 'Edit gui.test' })).toBeVisible()
+  await page.goto('/apps?create=1')
+  await page.getByLabel('Application name').fill('quick-removable')
+  await page.getByLabel('Image reference or local ID').fill('sha256:' + 'a'.repeat(64))
+  await page.getByLabel('Bridge network').selectOption({ label: 'demo-bridge' })
+  await page.getByRole('button', { name: 'Review configuration' }).click()
+  await page.getByRole('button', { name: 'Deploy', exact: true }).click()
+  await expect(page.getByText('Deployment is ready.')).toBeVisible()
+  await page.getByRole('button', { name: 'Preview removal' }).click()
+  const confirmation = page.getByRole('dialog', { name: 'Confirm removal' })
+  await expect(confirmation.getByRole('button', { name: 'Stop and remove' })).toBeDisabled()
+  await confirmation.getByRole('button', { name: 'Cancel' }).click()
+  await expect(confirmation).toBeHidden()
+  await page.getByRole('button', { name: 'Preview removal' }).click()
+  const requiredName = await confirmation.locator('input').evaluate(input => input.labels?.[0].textContent?.replace('Type ', '').replace(' to confirm', '') ?? '')
+  await confirmation.getByRole('textbox').fill(requiredName)
+  await confirmation.getByRole('button', { name: 'Stop and remove' }).click()
+  await page.getByRole('button', { name: 'Redeploy application', exact: true }).click()
+  await expect(page.getByText('Deployment is ready.')).toBeVisible()
+  await page.getByRole('button', { name: 'Delete application', exact: true }).click()
+  const deletion = page.getByRole('dialog', { name: 'Delete application' })
+  await deletion.getByLabel('Type quick-removable to confirm').fill('quick-removable')
+  await deletion.getByRole('button', { name: 'Confirm application deletion' }).click()
+  await expect(page.getByRole('heading', { name: 'Applications', exact: true })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'quick-removable' })).toHaveCount(0)
+  await page.getByRole('link', { name: 'browser-app' }).click()
+  await page.getByRole('button', { name: 'Delete application', exact: true }).click()
+  await deletion.getByLabel('Type browser-app to confirm').fill('browser-app')
+  await expect(deletion.getByRole('button', { name: 'Confirm application deletion' })).toBeDisabled()
+  await deletion.getByRole('checkbox', { name: /Remove managed Caddy routes/ }).check()
+  await deletion.getByRole('button', { name: 'Confirm application deletion' }).click()
+  await expect(page.getByRole('heading', { name: 'Applications', exact: true })).toBeVisible()
+  await page.getByRole('link', { name: 'Caddy', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Edit gui.test' })).toBeVisible()
+  await expect(page.getByText('browser-site.test', { exact: true })).toHaveCount(0)
+  await page.goto('/containers/' + '1'.repeat(64))
+  await page.getByRole('button', { name: 'Preview removal' }).click()
+  await expect(confirmation).toContainText('gui.test')
+  await confirmation.getByRole('checkbox', { name: /Remove the associated InfraLite-managed/ }).check()
+  await confirmation.getByLabel('Type demo-echo to confirm').fill('demo-echo')
+  await confirmation.getByRole('button', { name: 'Stop and remove' }).click()
+  await expect(page.getByRole('alert')).toContainText('no longer exists')
+  await page.getByRole('link', { name: 'Caddy', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Edit gui.test' })).toHaveCount(0)
+
+
   await page.getByRole('link', { name: 'Jobs', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Job activity' })).toBeVisible()
   await expect(page.getByRole('table')).toBeVisible()
@@ -162,3 +279,24 @@ test('administrator and deployment journeys (demo fixture)', async ({ page, requ
   await expect(page.locator('main')).toBeFocused()
 })
 
+
+test('dashboard rates, counter reset, ranking and degraded Docker',async({page})=>{
+ const now=Date.now()
+ const previous={sample:new Date(now-10000).toISOString(),network:{received:100,sent:500}}
+ const host={sample:new Date(now).toISOString(),source:'Linux collector',cpuPercent:13,network:{received:10340,sent:400},uptimeSeconds:200}
+ const consumers=[{name:'ram-first',id:'a',stats:{cpuPercent:5,memoryBytes:2048,sampledAt:host.sample}},{name:'cpu-first',id:'b',stats:{cpuPercent:42,memoryBytes:1024,sampledAt:host.sample}}]
+ await page.route('**/api/v1/session',r=>r.fulfill({json:{authenticated:true}}))
+ let connected = false
+ await page.route('**/api/v1/overview',r=>r.fulfill({json:{mode:'local',host,history:[previous,host],activity:[],consumers,containers:null,daemon:connected ? 'available' : 'unavailable',managerUptimeSeconds:10}}))
+ await page.goto('/')
+ await expect(page.getByText(/1 KiB\/s.*↑ —/)).toBeVisible()
+ await expect(page.getByText(/Check the configured local socket/)).toBeVisible()
+ await expect(page.getByRole('complementary',{name:'Environment'})).toContainText('Local Docker')
+ connected = true
+ await page.getByRole('button',{name:'Retry connection'}).click()
+ await expect(page.getByRole('complementary',{name:'Environment'})).toContainText('Connected')
+
+ for(const [heading,first] of [['Top CPU','cpu-first'],['Top RAM','ram-first']]){
+ await expect(page.locator('section').filter({has:page.getByRole('heading',{name:heading})}).getByRole('link').first()).toHaveText(first)
+ }
+})

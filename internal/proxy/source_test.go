@@ -70,6 +70,9 @@ func TestInspectPreservesSourceAndDetectsReadOnlyLayouts(t *testing.T) {
 		t.Fatal("inspection rewrote source")
 	}
 	f.target.FileBind = true
+	if v := service.inspect(t.Context()).view; len(v.Routes) != 1 || v.Routes[0].Upstream != "fixture-app:8080" || v.Routes[0].Extractable {
+		t.Fatal(v)
+	}
 	f.target.MountDestination = f.target.Config
 	if v := service.inspect(context.Background()).view; !v.ReadOnly || !strings.Contains(strings.Join(v.Diagnostics, " "), "single-file") {
 		t.Fatal(v)
@@ -96,6 +99,15 @@ func TestInspectPreservesSourceAndDetectsReadOnlyLayouts(t *testing.T) {
 	}
 	f.target.APIOnly = true
 	if v := service.inspect(context.Background()).view; !v.ReadOnly || len(v.AdaptedHosts) != 2 {
+		t.Fatal(v)
+	}
+}
+
+func TestPrivateInspection(t *testing.T) {
+	s, f := makeFixture(t)
+	f.target.APIOnly = true
+	v := s.inspect(context.Background()).view
+	if !v.LiveReadable || !v.ReadOnly || v.ApplyConfigured || len(v.AdaptedHosts) != 2 {
 		t.Fatal(v)
 	}
 }

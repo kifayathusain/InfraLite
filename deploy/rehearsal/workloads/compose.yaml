@@ -1,0 +1,10 @@
+services:
+  worker:
+    image: alpine:3.23
+    command: ["sleep", "3600"]
+    volumes: ["markers:/markers"]
+  sentinel:
+    image: alpine:3.23
+    command: ["sleep", "3600"]
+volumes:
+  markers: {}

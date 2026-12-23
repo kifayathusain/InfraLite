@@ -24,6 +24,9 @@ func identity(d Deployment) docker.WorkloadIdentity {
 func (s *Service) Execute(parent context.Context, job platform.Job) platform.JobResult {
 	ctx, cancel := context.WithTimeout(parent, 12*time.Minute)
 	defer cancel()
+	if job.Operation == "app.delete" {
+		return s.executeDelete(ctx, job)
+	}
 	var in deployInput
 	if json.Unmarshal(job.Payload, &in) != nil || in.Revision < 1 {
 		return failure(errInvalid)
@@ -139,6 +142,9 @@ func (s *Service) Execute(parent context.Context, job platform.Job) platform.Job
 		initialAlias = name
 	}
 	w := docker.Workload{AppID: a.ID, DeploymentID: d.ID, Alias: initialAlias, Name: name, ImageID: d.ImageID, NetworkID: c.NetworkID, InternalPort: c.Port, HostPort: c.HostPort, RestartPolicy: "no", MemoryBytes: c.Memory, NanoCPUs: c.CPUs, Environment: env, Mounts: mounts}
+	if h := c.DockerHealth; h != nil {
+		w.HealthPath, w.HealthTimeout = h.Path, h.Timeout
+	}
 	d.ContainerID, err = s.engine.CreateWorkload(ctx, w)
 	if err != nil {
 		return fail("Docker did not confirm container creation.", errors.Is(err, docker.ErrUnavailable))

@@ -2,7 +2,9 @@ package docker
 
 import (
 	"context"
+	"encoding/json"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -31,6 +33,45 @@ func TestOverviewHandlesUnavailableAndEmptySources(t *testing.T) {
 			if resp.Code != 200 || !strings.Contains(resp.Body.String(), match) {
 				t.Fatalf("%d %s, expected %q", resp.Code, resp.Body, match)
 			}
+		}
+	}
+}
+
+func TestSnapshot(t *testing.T) {
+	p := t.TempDir() + "/metrics"
+	now := time.Now()
+	if snapshotAt(p, now).Errors["collector"] == "" {
+		t.Fatal("missing")
+	}
+	b, _ := json.Marshal(HostMetrics{Sample: now, Swap: &Capacity{}})
+	if err := os.WriteFile(p, b, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if m := snapshotAt(p, now); m.Swap == nil || m.CPUPercent != nil {
+		t.Fatal(m)
+	}
+	if m := snapshotAt(p, now.Add(time.Minute)); m.Swap != nil || m.Errors["collector"] != "stale" {
+		t.Fatal(m)
+	}
+}
+
+func TestHistoryBound(t *testing.T) {
+	var s sampler
+	for i := 0; i < 70; i++ {
+		s.add(HostMetrics{Sample: time.Unix(int64(i), 0)})
+	}
+	if len(s.history) != 60 || s.history[0].Sample.Unix() != 10 {
+		t.Fatal("history eviction")
+	}
+}
+
+func TestSustained(t *testing.T) {
+	var history []HostMetrics
+	for i, v := range []float64{91, 92, 93, -1, 90, 70} {
+		history = append(history, HostMetrics{Sample: time.Unix(int64(i*10), 0), CPUPercent: &v})
+		active, known := sustained(history, func(m HostMetrics) float64 { return *m.CPUPercent })
+		if active != (i == 2) || known != (i == 2 || i == 5) {
+			t.Fatal(i, active, known)
 		}
 	}
 }

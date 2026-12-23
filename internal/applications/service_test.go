@@ -54,6 +54,10 @@ func TestDeployFixtureAndFailureIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	engine := &fixtureEngine{Demo: docker.NewDemo(), addr: httpFixture.Listener.Addr().String()}
+	before, err := engine.Containers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	jobs := platform.NewJobs(db, nil, func(error) {})
 	images := registry.NewImages(registries, engine, registry.DemoProbe{}, db, jobs)
 	s := New(db, engine, images, jobs)
@@ -85,7 +89,7 @@ func TestDeployFixtureAndFailureIsolation(t *testing.T) {
 		t.Fatalf("created %d, host port %d", engine.created, engine.hostPort)
 	}
 	containers, err := engine.Containers(ctx)
-	if err != nil || len(containers) != 4 {
+	if err != nil || len(containers) != len(before)+1 {
 		t.Fatalf("only a single workload should remain: %+v %v", containers, err)
 	}
 	found := false

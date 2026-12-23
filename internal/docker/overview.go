@@ -3,7 +3,10 @@ package docker
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"github.com/shirou/gopsutil/v4/load"
 	"net/http"
+	"os"
 	"strconv"
 	"sync"
 	"time"
@@ -26,11 +29,17 @@ type Traffic struct {
 	Sent     uint64 `json:"sent"`
 }
 type HostMetrics struct {
-	CPUPercent    *float64  `json:"cpuPercent"`
-	RAM           *Capacity `json:"ram"`
-	Disk          *Capacity `json:"disk"`
-	Network       *Traffic  `json:"network"`
-	UptimeSeconds *uint64   `json:"uptimeSeconds"`
+	Source        string              `json:"source"`
+	Sample        time.Time           `json:"sample"`
+	Errors        map[string]string   `json:"errors"`
+	Swap          *Capacity           `json:"swap"`
+	Load          *float64            `json:"load"`
+	Filesystems   map[string]Capacity `json:"filesystems"`
+	CPUPercent    *float64            `json:"cpuPercent"`
+	RAM           *Capacity           `json:"ram"`
+	Disk          *Capacity           `json:"disk"`
+	Network       *Traffic            `json:"network"`
+	UptimeSeconds *uint64             `json:"uptimeSeconds"`
 }
 
 type HostReader struct {
@@ -42,7 +51,13 @@ type HostReader struct {
 func NewHostReader(dataDir string) *HostReader { return &HostReader{diskPath: dataDir} }
 
 func (reader *HostReader) Read(ctx context.Context) HostMetrics {
-	var result HostMetrics
+	result := HostMetrics{Source: "Native host", Sample: time.Now().UTC(), Errors: map[string]string{}, Filesystems: map[string]Capacity{}}
+	if swap, err := mem.SwapMemoryWithContext(ctx); err == nil {
+		result.Swap = &Capacity{Used: swap.Used, Total: swap.Total}
+	}
+	if avg, err := load.AvgWithContext(ctx); err == nil {
+		result.Load = &avg.Load1
+	}
 	reader.mu.Lock()
 	if times, err := cpu.TimesWithContext(ctx, false); err == nil && len(times) == 1 {
 		current := times[0]
@@ -69,7 +84,36 @@ func (reader *HostReader) Read(ctx context.Context) HostMetrics {
 	if uptime, err := host.UptimeWithContext(ctx); err == nil {
 		result.UptimeSeconds = &uptime
 	}
+	if result.Disk != nil {
+		result.Filesystems[reader.diskPath] = *result.Disk
+	}
+	for k, missing := range map[string]bool{"cpu": result.CPUPercent == nil, "ram": result.RAM == nil, "disk": result.Disk == nil, "swap": result.Swap == nil, "load": result.Load == nil, "network": result.Network == nil, "uptime": result.UptimeSeconds == nil} {
+		if missing {
+			result.Errors[k] = "unavailable"
+		}
+	}
+	if result.CPUPercent == nil {
+		result.Errors["cpu"] = "warming_up_or_reset"
+	}
 	return result
+}
+
+func Snapshot(ctx context.Context) HostMetrics {
+	return snapshotAt("/run/infralite-host/metrics.json", time.Now())
+}
+func snapshotAt(path string, now time.Time) HostMetrics {
+	m := HostMetrics{}
+	reason := "missing_or_invalid"
+	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Size() < 65536 {
+		if data, err := os.ReadFile(path); err == nil && json.Unmarshal(data, &m) == nil {
+			if age := now.Sub(m.Sample); age >= 0 && age <= 30*time.Second {
+				m.Source = "Linux collector"
+				return m
+			}
+			reason = "stale"
+		}
+	}
+	return HostMetrics{Source: "Linux collector", Sample: m.Sample, Errors: map[string]string{"collector": reason}}
 }
 
 type HealthCounts struct {
@@ -81,7 +125,17 @@ type HealthCounts struct {
 	Unchecked int `json:"unchecked"`
 }
 
+type EngineConnection struct {
+	Version      string `json:"version"`
+	OS           string `json:"os"`
+	Architecture string `json:"architecture"`
+}
+
 type Overview struct {
+	Engine               *EngineConnection      `json:"engine,omitempty"`
+	LastConnection       *time.Time             `json:"lastConnection,omitempty"`
+	History              []HostMetrics          `json:"history"`
+	Consumers            []Consumer             `json:"consumers"`
 	Mode                 string                 `json:"mode"`
 	Daemon               string                 `json:"daemon"`
 	ManagerUptimeSeconds int64                  `json:"managerUptimeSeconds"`
@@ -95,11 +149,27 @@ func (s *Service) RegisterOverview(r chi.Router, db *sql.DB, readHost func(conte
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
 		result := Overview{Mode: s.mode, Daemon: "unavailable", ManagerUptimeSeconds: int64(time.Since(started) / time.Second)}
-		if readHost != nil {
+		s.samples.Lock()
+		result.History = append([]HostMetrics{}, s.samples.history...)
+		result.Consumers = append([]Consumer{}, s.samples.consumers...)
+		s.samples.Unlock()
+		if len(result.History) > 0 {
+			result.Host = result.History[len(result.History)-1]
+		} else if readHost != nil {
 			result.Host = readHost(ctx)
 		}
 		if items, err := s.inventory.Containers(ctx); err == nil {
 			result.Daemon = "available"
+			if engine, ok := s.inventory.(interface {
+				Connection(context.Context) (EngineConnection, error)
+			}); ok {
+				if info, err := engine.Connection(ctx); err == nil {
+					result.Engine = &info
+				}
+				s.samples.Lock()
+				s.lastConnection = time.Now().UTC()
+				s.samples.Unlock()
+			}
 			result.Containers = &HealthCounts{}
 			for _, item := range items {
 				if item.State == "running" || item.State == "paused" || item.State == "restarting" {
@@ -118,6 +188,12 @@ func (s *Service) RegisterOverview(r chi.Router, db *sql.DB, readHost func(conte
 					result.Containers.Unchecked++
 				}
 			}
+		}
+		s.samples.Lock()
+		last := s.lastConnection
+		s.samples.Unlock()
+		if !last.IsZero() {
+			result.LastConnection = &last
 		}
 		if s.mode == "demo" {
 			result.Daemon = "simulated"

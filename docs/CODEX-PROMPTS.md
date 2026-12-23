@@ -44,6 +44,22 @@ Read AGENTS.md and docs/TRACKER.md. Implement M24–M28 from docs/phases/05.md i
 Read AGENTS.md and docs/TRACKER.md. Implement M29–M34 from docs/phases/06.md in order, resuming at the first incomplete item. Verify the integrated manager locally and prepare optional distribution. Keep release and production operations opt-in. Record measured results and any environment gaps. Run each local acceptance case, fix regressions and record evidence as you go. Complete all feasible work in this phase without waiting for production access or approvals. Summarize remaining checks and stop before starting another phase.
 ```
 
+## Start Phase 7
+
+Use an explicit Phase 7 request to prioritize existing-host improvements while M27–M34 remain open. An unqualified "continue" still resumes the earliest incomplete milestone under AGENTS.md.
+
+### Start with M35 only
+
+```text
+Read AGENTS.md, README.md, docs/TRACKER.md, docs/phases/07.md, docs/ARCHITECTURE.md, docs/CONTRACTS.md and docs/TESTING.md. Inspect git status and preserve existing edits. Implement only M35 in Phase 7. Reproduce missing host metrics in a containerized manager, add a safe opt-in Linux host source, connect it to Overview and document the Compose setup. Verify accurate host scope, degraded states and recovery using disposable fixtures. Run the affected Go, frontend and browser checks. Record changed paths, actual commands, results and unverified behavior in the tracker. Stop before M36. Do not access a live VM, deploy, publish or push.
+```
+
+### Complete Phase 7
+
+```text
+Follow AGENTS.md. Inspect git status, README.md, docs/TRACKER.md and docs/phases/07.md, then read the relevant architecture, contracts and testing sections. Work specifically on Phase 7, M35 through M45, starting at its first incomplete milestone. Preserve unrelated edits and leave M27–M34 open. Implement each slice end to end in order without waiting for sign-off. Verify acceptance locally, fix failures, update setup guidance and record actual evidence in the tracker after each milestone. Continue independent work if a dependency is unavailable. Use disposable fixtures only. Do not access live hosts, deploy, publish or push. Stop after M45 and report remaining gaps.
+```
+
 ## One milestone at a time
 
 - **M01** · Implement only M01 from docs/phases/01.md under AGENTS.md. Create the Go module using the repository origin, React/Vite strict TS client, lockfiles, embedded assets, health endpoint, responsive navigation and multi-stage image. Verify all M01 acceptance cases and update docs/TRACKER.md with results.
@@ -80,6 +96,18 @@ Read AGENTS.md and docs/TRACKER.md. Implement M29–M34 from docs/phases/06.md i
 - **M32** · Implement only M32 from docs/phases/06.md under AGENTS.md. Provide a repeatable local benchmark of idle, polling, log streaming and backup workloads. Verify all M32 acceptance cases and update docs/TRACKER.md with results.
 - **M33** · Implement only M33 from docs/phases/06.md under AGENTS.md. Provide CI for formatting, tests and builds. Verify all M33 acceptance cases and update docs/TRACKER.md with results.
 - **M34** · Implement only M34 from docs/phases/06.md under AGENTS.md. Recreate an existing VM layout with external Compose, two sites, Caddy 2.10, PostgreSQL 18, persistent disk and marker data. Verify all M34 acceptance cases and update docs/TRACKER.md with results.
+
+- **M35** — Implement only M35 (Docker-compatible host monitoring) from docs/phases/07.md under AGENTS.md. Verify its acceptance cases and update docs/TRACKER.md with evidence.
+- **M36** — Implement only M36 (Dashboard and resource charts) from docs/phases/07.md under AGENTS.md. Verify its acceptance cases and update docs/TRACKER.md with evidence.
+- **M37** — Implement only M37 (Container actions and existing workloads) from docs/phases/07.md under AGENTS.md. Verify its acceptance cases and update docs/TRACKER.md with evidence.
+- **M38** — Implement only M38 (Simplified container creation and deployment) from docs/phases/07.md under AGENTS.md. Verify its acceptance cases and update docs/TRACKER.md with evidence.
+- **M39** — Implement only M39 (Caddy connection wizard) from docs/phases/07.md under AGENTS.md. Verify its acceptance cases and update docs/TRACKER.md with evidence.
+- **M40** — Implement only M40 (Existing routes and certificates) from docs/phases/07.md under AGENTS.md. Verify its acceptance cases and update docs/TRACKER.md with evidence.
+- **M41** — Implement only M41 (Compose discovery and management) from docs/phases/07.md under AGENTS.md. Verify its acceptance cases and update docs/TRACKER.md with evidence.
+- **M42** — Implement only M42 (Responsive navigation and visual redesign) from docs/phases/07.md under AGENTS.md. Verify its acceptance cases and update docs/TRACKER.md with evidence.
+- **M43** — Implement only M43 (Centralized integration settings) from docs/phases/07.md under AGENTS.md. Verify its acceptance cases and update docs/TRACKER.md with evidence.
+- **M44** — Implement only M44 (Health alerts and diagnostics) from docs/phases/07.md under AGENTS.md. Verify its acceptance cases and update docs/TRACKER.md with evidence.
+- **M45** — Implement only M45 (Existing-host end-to-end verification) from docs/phases/07.md under AGENTS.md. Verify its acceptance cases and update docs/TRACKER.md with evidence.
 
 ## Review the current phase
 

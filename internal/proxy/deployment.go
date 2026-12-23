@@ -4,7 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/kifayathusain/InfraLite/internal/docker"
+	"github.com/kifayathusain/InfraLite/internal/platform"
+	"net"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/kifayathusain/InfraLite/internal/applications"
@@ -130,4 +134,79 @@ func certificateOf(raw, host string) string {
 		return "verified"
 	}
 	return "unknown"
+}
+
+// ContainerRoutes exposes associations supported by the current Caddy inspection.
+func (s *Service) ContainerRoutes(ctx context.Context, c docker.Container) ([]docker.ContainerRoute, error) {
+	var out []docker.ContainerRoute
+	if s.runtime == nil {
+		return out, nil
+	}
+	return s.containerRoutes(s.inspect(ctx), c)
+}
+
+func (s *Service) containerRoutes(current current, c docker.Container) ([]docker.ContainerRoute, error) {
+	var out []docker.ContainerRoute
+	if !current.view.Available {
+		return nil, docker.ErrUnavailable
+	}
+	found, err := managed(current.files.files)
+	if err != nil {
+		return nil, docker.ErrUnavailable
+	}
+	seen := map[string]bool{}
+	for _, route := range found {
+		if route.ContainerID == c.ID {
+			for _, domain := range stringsOf(route) {
+				out = append(out, docker.ContainerRoute{ID: route.ID, Domain: domain, Removable: s.canWrite() && !current.view.ReadOnly && route.Owner == c.AppID && !s.protectedRoute(route)})
+				seen[domain] = true
+			}
+		}
+	}
+	for _, route := range current.view.Routes {
+		host, _, err := net.SplitHostPort(route.Upstream)
+		if err != nil || !strings.EqualFold(host, c.Name) {
+			continue
+		}
+		for _, domain := range route.Addresses {
+			if !seen[domain] {
+				out = append(out, docker.ContainerRoute{Domain: domain})
+				seen[domain] = true
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b docker.ContainerRoute) int { return strings.Compare(a.Domain, b.Domain) })
+	return out, nil
+}
+
+// RemoveManagedContainerRoutes applies one journaled revision for all confirmed routes.
+func (s *Service) RemoveManagedContainerRoutes(ctx context.Context, c docker.Container, job platform.Job, expected []docker.ContainerRoute) error {
+	if !s.canWrite() {
+		return docker.ErrUnavailable
+	}
+	s.mutate.mu.Lock()
+	defer s.mutate.mu.Unlock()
+	current := s.inspect(ctx)
+	routes, err := s.containerRoutes(current, c)
+	if err != nil {
+		return err
+	}
+	if !slices.Equal(routes, expected) {
+		return docker.ErrConflict
+	}
+	after := cloneFiles(current.files.files)
+	for _, route := range routes {
+		if route.Removable && route.ID != "" {
+			delete(after, routePath(route.ID))
+		}
+	}
+	state := s.commit(ctx, plan{current: current, after: after}, job.ID, job.Actor)
+	switch state.State {
+	case "succeeded":
+		return nil
+	case "needs_review":
+		return docker.ErrUnavailable
+	default:
+		return docker.ErrConflict
+	}
 }

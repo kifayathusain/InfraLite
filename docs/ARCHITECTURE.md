@@ -119,3 +119,23 @@ consistent SQLite snapshot; they do not contain the encryption key.
   process and opt-in tool variants. Existing-release planning is independent
   of image build/publish. Local fixtures and measured evidence, not release
   readiness, establish implementation status.
+
+## Phase 7 design constraints
+
+[Phase 7](phases/07.md) extends the current implementation. The following rules apply as each feature lands.
+
+- Keep the metrics provider separate from the Docker adapter. Require an explicit source for containerized host readings. Do not bypass container detection, grant privileged mode or mount the host root. Bound sample history, concurrency, timeouts and collection overhead. Label the Linux environment actually measured.
+- Keep ownership checks on the server. Discovery, test connection and viewing settings grant no control. Revalidate each bulk target at execution. Preserve self-protection, external Compose ownership and independent deployment pipelines.
+- Caddyfile remains the default authority. M39–M40 add optional API authority only for an explicitly approved private target with protected access and verified restart persistence. Prefer container loopback via a constrained adapter. Never publish the admin port or accept arbitrary request forwarding. Require one writer per installation. Keep ambiguous authority or unverified persistence read-only. Never write through a single-file bind.
+- Share connection status, permissions and diagnostics across Settings, Overview and feature pages. Reuse existing secret references and redact errors. Operator-defined path and network restrictions cannot be widened through the UI.
+
+### Phase 7 implementation decisions
+
+The optional Linux service atomically publishes one private-directory snapshot. The manager samples every ten seconds and keeps 60 points in memory. It rotates through up to six running workloads sequentially per cycle, with an eight-second cycle deadline. Inventory and bulk controls reuse detail revision checks and existing jobs. There is no separate bulk job store. Caddy discovery pins an optional inspection ID in settings and never promotes it to a writer. API-only inspection stays read-only pending a demonstrable persistence and writer check. Alert observations are stored in SQLite independently of dashboard navigation.
+
+
+### Container lifecycle dispatch
+
+The Docker service validates the full ID, current state and operation revision at submission and again in the worker. Standalone control is explicit and is keyed by the immutable ID in `resources`. Import does not grant control over a replacement. A full adoption captures a digest of image, mounts, ports, networks and mutable settings. The previous settings-only digest remains readable and is replaced when an administrator refreshes it or InfraLite updates the configuration.
+
+Application-owned actions also verify the active deployment, application and deployment labels, and resolved image. Runtime status comes from Docker and queued jobs. Historical deployment outcomes remain separate. Compose container actions require an imported project with matching source and membership. Direct deletion of a Compose member is denied. The project-scoped removal job can remove a confirmed stopped member by full ID and atomically refreshes stored membership after Docker succeeds. A single worker uses the existing durable job and audit records for all operations.

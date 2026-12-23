@@ -1,0 +1,131 @@
+// Run only on an isolated Linux daemon. No browser URL or external Docker host input.
+import { chromium, expect } from '@playwright/test'
+import { execFileSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { strict as assert } from 'node:assert'
+import { readFileSync } from 'node:fs'
+const run=process.env.INFRALITE_REHEARSAL
+assert.match(run??'',/^iltest[a-f0-9]{12}$/)
+const docker=(...args)=>execFileSync('docker',['--host','unix:///var/run/docker.sock',...args],{encoding:'utf8',timeout:15000}).trim()
+const inspect=id=>JSON.parse(docker('inspect',id))[0]
+const manager=inspect(run+'-manager'), standalone=inspect(run+'-standalone')
+for(const item of [manager,standalone])assert.equal(item.Config.Labels['io.infralite.fixture'],run)
+const fixture=service=>{
+ const id=docker('ps','-q','--no-trunc','--filter','label=com.docker.compose.project='+run,'--filter','label=com.docker.compose.service='+service)
+ assert.match(id,/^[a-f0-9]{64}$/)
+ assert.equal(inspect(id).Config.Labels['io.infralite.fixture'],'rehearsal')
+ return id
+}
+const ids=['site-a','site-b','caddy','postgres'].map(fixture)
+const port=(id,p)=>{
+ const address=docker('port',id,p)
+ assert.match(address,/^127\.0\.0\.1:\d+$/)
+ return 'http://'+address
+}
+const origin=port(manager.Id,'8080')
+const marker=host=>execFileSync('curl',['-fsS','--max-time','5','-H','Host: '+host,port(ids[2],'80')],{encoding:'utf8'})
+const member=service=>{
+ const id=docker('ps','-q','--no-trunc','--filter','label=com.docker.compose.project='+run+'work','--filter','label=com.docker.compose.service='+service)
+ assert.match(id,/^[a-f0-9]{64}$/)
+ return inspect(id)
+}
+const worker=member('worker'), sentinel=member('sentinel')
+docker('exec',worker.Id,'touch','/markers/'+run)
+const verify=()=>{
+ assert.equal(member('sentinel').State.StartedAt,sentinel.State.StartedAt)
+ assert.equal(member('worker').Id,worker.Id)
+ docker('exec',worker.Id,'test','-f','/markers/'+run)
+ assert.deepEqual(['site-a','site-b','caddy','postgres'].map(fixture),ids)
+ for(const site of ['a','b'])assert.ok(marker('site-'+site+'.test').includes('fixture-marker-'+site))
+ assert.equal(docker('exec',ids[3],'psql','-U','postgres','-d','rehearsal','-Atc','SELECT marker FROM parent ORDER BY id'),'rehearsal-marker-one\nrehearsal-marker-two')
+}
+verify()
+const stats=()=>console.log(docker('stats','--no-stream','--format','{{.CPUPerc}} {{.MemUsage}} {{.PIDs}}',manager.Id))
+stats()
+const browser=await chromium.launch()
+try{
+ const page=await browser.newPage({baseURL:origin})
+ page.setDefaultTimeout(30000)
+ const button=name=>page.getByRole('button',{name,exact:true})
+ const field=name=>page.getByLabel(name,{exact:true})
+ const password=randomUUID()
+ await page.goto('/')
+ await field('Bootstrap token').fill(docker('exec',manager.Id,'cat','/data/bootstrap-token'))
+ await field('Username').fill('admin')
+ await field('Password').fill(password)
+ await button('Create administrator').click()
+ await page.getByRole('heading',{name:'Overview'}).waitFor()
+ const overview=async()=>await (await page.request.get('/api/v1/overview')).json()
+ await expect.poll(async()=> (await overview()).host.cpuPercent,{timeout:35000}).not.toBeNull()
+ const host=(await overview()).host
+ assert.equal(host.source,'Linux collector')
+ assert.equal(host.ram.total,Number(readFileSync('/proc/meminfo','utf8').match(/MemTotal:\s+(\d+)/)[1])*1024)
+ for(const width of [360,768,1440]){
+ await page.setViewportSize({width,height:850})
+ assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+ }
+ stats()
+ await page.goto('/issues')
+ const issue=page.locator('section').filter({hasText:standalone.Id})
+ await issue.getByText('Critical').waitFor({timeout:45000})
+ await issue.getByRole('button',{name:'Acknowledge'}).click()
+ await issue.getByText('Acknowledged').waitFor()
+ docker('exec',standalone.Id,'touch','/tmp/healthy')
+ await issue.getByText('Resolved').waitFor({timeout:45000})
+ await page.goto('/containers/'+manager.Id)
+ await page.getByText(/Lifecycle controls are disabled/).waitFor()
+ await page.goto('/containers/'+standalone.Id)
+ await button('Enable lifecycle control').click()
+ await button('Restart').click()
+ await expect.poll(()=>inspect(standalone.Id).State.StartedAt,{timeout:30000}).not.toEqual(standalone.State.StartedAt)
+ await page.goto('/projects')
+ await button('Import project').click()
+ await field('Project name').fill(run+'work')
+ await field('Compose file relative to the configured root').fill('compose.yaml')
+ await button('Preview import').click()
+ await button('Confirm import').click()
+ await field('Target').selectOption({label:'worker'})
+ await button('Restart').click()
+ await page.getByText(/Compose operation completed/).waitFor()
+ assert.notEqual(member('worker').State.StartedAt,worker.State.StartedAt)
+ verify()
+ await page.goto('/proxy')
+ await button('New route').click()
+ await field('Domain').fill('temporary.test')
+ await field('Destination container').selectOption({label:inspect(ids[0]).Name.slice(1)})
+ await field('Internal port').fill('80')
+ await field('HTTPS').selectOption('http')
+ await button('Preview route').click()
+ await button('Apply confirmed changes').click()
+ await button('Edit temporary.test').waitFor()
+ assert.ok(marker('temporary.test').includes('fixture-marker-a'))
+ verify()
+ await button('Preview deletion').click()
+ await button('Apply confirmed changes').click()
+ await button('Edit temporary.test').waitFor({state:'detached'})
+ await page.goto('/containers')
+ await page.getByRole('link',{name:'Create container'}).click()
+ await field('Application name').fill(run+'app')
+ await field('Image reference or local ID').fill(inspect(ids[0]).Image)
+ await field('Pull policy').selectOption('never')
+ await field('Bridge network').selectOption({label:run+'_public'})
+ await field('Internal HTTP port').fill('80')
+ await field('Optional readiness path').fill('/')
+ await button('Review configuration').click()
+ await button('Save application').click()
+ await button('Deploy application').click()
+ await page.getByText('Deployment is ready.').waitFor()
+ docker('restart',manager.Id)
+ await expect.poll(async()=>{try{return (await page.request.get('/api/v1/ready')).ok()}catch{return false}},{timeout:30000}).toBe(true)
+ verify()
+ await page.goto('/containers/'+standalone.Id)
+ await field('Password').or(button('Release control')).first().waitFor()
+ if(await field('Password').isVisible()){
+ await field('Username').fill('admin')
+ await field('Password').fill(password)
+ await button('Sign in').click()
+ }
+ await button('Release control').waitFor()
+ assert.equal(inspect(standalone.Id).State.Running,true)
+ stats()
+}finally{await browser.close()}

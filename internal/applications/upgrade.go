@@ -3,6 +3,8 @@ package applications
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"github.com/kifayathusain/InfraLite/internal/docker"
 	"net/http"
 	"time"
 
@@ -50,7 +52,12 @@ func (s *Service) release(ctx context.Context, a App, in deployInput) (releasePl
 			return plan, errConflict
 		}
 		plan.previous = old
-	} else if in.Mode == "redeploy" || in.Mode == "rollback" {
+		if _, err := s.engine.Workload(ctx, identity(old)); errors.Is(err, docker.ErrMissing) {
+			plan.previous = Deployment{}
+		} else if err != nil {
+			return plan, err
+		}
+	} else if in.Mode == "redeploy" {
 		return plan, errConflict
 	}
 	var pinned Deployment
@@ -65,7 +72,11 @@ func (s *Service) release(ctx context.Context, a App, in deployInput) (releasePl
 	case "upgrade":
 		plan.Config.ImageDigest = ""
 	case "redeploy":
-		pinned = plan.previous
+		prior, err := s.deployRecord(ctx, a.Active)
+		if err != nil {
+			return plan, err
+		}
+		pinned = prior
 		plan.Config = pinned.Config
 	case "rollback":
 		if !validID.MatchString(in.SourceID) {
@@ -166,6 +177,9 @@ func (s *Service) rollback(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) Observe(ctx context.Context, job platform.Job) string {
+	if job.Operation == "app.delete" {
+		return "Review remaining deployment containers and Caddy routes before retrying deletion."
+	}
 	candidate, err := readDeployment(s.db.QueryRowContext(ctx, "SELECT "+deploymentColumns+" FROM deployments WHERE job_id=?", job.ID))
 	if err != nil {
 		return "No deployment container identity was recorded."

@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -105,4 +107,36 @@ func (p *HTTPProbe) Probe(ctx context.Context, host, probePath, redirect, tlsMod
 		return false, ErrUnavailable
 	}
 	return response.TLS != nil && len(response.TLS.VerifiedChains) > 0, nil
+}
+
+type Certificate struct {
+	Issuer   string    `json:"issuer"`
+	Expiry   time.Time `json:"expiry"`
+	Days     int       `json:"days"`
+	Verified bool      `json:"verified"`
+}
+
+func (p *HTTPProbe) certificate(ctx context.Context, host string) (Certificate, bool) {
+	origin := p.origins["https"]
+	if origin == nil || !validDomain(host) {
+		return Certificate{}, false
+	}
+	port := origin.Port()
+	if port == "" {
+		port = "443"
+	}
+	d := tls.Dialer{NetDialer: &net.Dialer{Timeout: time.Second}, Config: &tls.Config{ServerName: host, RootCAs: p.roots, MinVersion: tls.VersionTLS12}}
+	conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(origin.Hostname(), port))
+	var leaf *x509.Certificate
+	if err != nil {
+		var invalid x509.CertificateInvalidError
+		if !errors.As(err, &invalid) || invalid.Reason != x509.Expired || invalid.Cert == nil || invalid.Cert.VerifyHostname(host) != nil {
+			return Certificate{}, false
+		}
+		leaf = invalid.Cert
+	} else {
+		defer conn.Close()
+		leaf = conn.(*tls.Conn).ConnectionState().PeerCertificates[0]
+	}
+	return Certificate{leaf.Issuer.CommonName, leaf.NotAfter, int(math.Floor(time.Until(leaf.NotAfter).Hours() / 24)), err == nil}, true
 }

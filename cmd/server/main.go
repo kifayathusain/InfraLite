@@ -137,6 +137,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		composeRunner = compose.NewCLI(cfg.DockerSocket)
 	}
 	projects := compose.New(db, jobs, backend, composeRunner, os.Getenv("INFRALITE_COMPOSE_ROOT"))
+	service.OwnedControls(apps.ControlContainer, projects.ControlContainer)
 	var demoCaddy *proxy.DemoRuntime
 	if cfg.Mode == "demo" && os.Getenv("INFRALITE_CADDY_DIR") != "" {
 		demoCaddy = proxy.NewDemoRuntime(os.Getenv("INFRALITE_CADDY_DIR"), backend)
@@ -154,6 +155,8 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	}
 	proxyService.Mutations(db, jobs, cfg.DataDir, proxyProbe)
 	apps.Proxy(proxyService)
+	service.ContainerRoutes(proxyService.ContainerRoutes, proxyService.RemoveManagedContainerRoutes)
+	projects.ContainerRoutes(proxyService.ContainerRoutes)
 	backupDir := os.Getenv("INFRALITE_BACKUP_DIR")
 	if backupDir == "" {
 		backupDir = filepath.Join(cfg.DataDir, "backups")
@@ -190,7 +193,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		if strings.HasPrefix(job.Operation, "proxy.") {
 			return proxyService.Execute(ctx, job)
 		}
-		if job.Operation == "compose.action" {
+		if job.Operation == "compose.action" || job.Operation == "compose.remove" {
 			return projects.Execute(ctx, job)
 		}
 		if strings.HasPrefix(job.Operation, "app.") {
@@ -215,7 +218,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		if strings.HasPrefix(job.Operation, "proxy.") {
 			return proxyService.Observe(ctx, job.ID)
 		}
-		if job.Operation == "compose.action" {
+		if job.Operation == "compose.action" || job.Operation == "compose.remove" {
 			return projects.Observe(ctx, job)
 		}
 		if dockerObserve != nil {
@@ -246,13 +249,23 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	}()
 	defer func() { stopWorker(); <-scheduleDone }()
 	var hostReader func(context.Context) docker.HostMetrics
-	if cfg.Mode == "local" && !cfg.ContainerLoopback {
+	if cfg.Mode == "local" && os.Getenv("INFRALITE_HOST_METRICS") == "snapshot" {
+		hostReader = docker.Snapshot
+	} else if cfg.Mode == "local" && !cfg.ContainerLoopback {
 		if _, err := os.Stat("/.dockerenv"); os.IsNotExist(err) {
 			if _, err := os.Stat("/run/.containerenv"); os.IsNotExist(err) {
 				hostReader = docker.NewHostReader(cfg.DataDir).Read
 			}
 		}
 	}
+	if cfg.Mode == "local" && os.Getenv("INFRALITE_CADDY_CONTAINER") != "" {
+		monitorDone := make(chan struct{})
+		go func() { defer close(monitorDone); proxyService.Monitor(workerCtx) }()
+		defer func() { stopWorker(); <-monitorDone }()
+	}
+	sampleDone := make(chan struct{})
+	go func() { defer close(sampleDone); service.Sample(workerCtx, hostReader) }()
+	defer func() { stopWorker(); <-sampleDone }()
 	server := &http.Server{
 		Addr: cfg.Addr, BaseContext: func(net.Listener) context.Context { return ctx }, Handler: handler(db, auth, service, registries, images, apps, projects, proxyService, pg, recoveryService, hostReader, logger), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second,
@@ -283,7 +296,9 @@ func handler(db *sql.DB, auth *platform.Auth, service *docker.Service, registrie
 		auth.Register(api)
 		api.Group(func(operational chi.Router) {
 			operational.Use(auth.Require)
+			platform.RegisterIssues(operational, db)
 			service.Register(operational)
+			service.RegisterApplicationActions(operational)
 			registries.Register(operational)
 			images.Register(operational)
 			apps.Register(operational)

@@ -270,5 +270,69 @@ func TestLocalApplicationEngine(t *testing.T) {
 	save(6)
 	queue(deployInput{Revision: 6, Mode: "upgrade"}, "succeeded")
 	check("shadow-two")
+	control := func(action string) {
+		t.Helper()
+		a, err := s.app(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := s.deployRecord(ctx, a.Active)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := engine.Container(ctx, d.ContainerID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ControlContainer(ctx, c, action, func() error {
+			if action == "remove" && c.State == "running" {
+				if err := engine.Change(ctx, c.ID, docker.Change{Action: "stop"}); err != nil {
+					return err
+				}
+			}
+			return engine.Change(ctx, c.ID, docker.Change{Action: action})
+		}); err != nil {
+			t.Fatal(action, err)
+		}
+	}
+	checkRuntime := func(want string) {
+		t.Helper()
+		a, err := s.app(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		containers, err := engine.Containers(ctx)
+		s.runtime(ctx, &a, containerIndex(containers), err)
+		if a.Runtime != want {
+			t.Fatalf("runtime=%s, want %s", a.Runtime, want)
+		}
+	}
+	control("stop")
+	checkRuntime("stopped")
+	control("start")
+	control("restart")
+	control("pause")
+	checkRuntime("paused")
+	control("resume")
+	check("shadow-two")
+	control("remove")
+	checkRuntime("missing")
+	app, err := s.app(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue(deployInput{Revision: app.Revision}, "succeeded")
+	check("shadow-two")
+	plan, err := s.deletionPlan(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := json.Marshal(deleteInput{Revision: plan.Revision, ConfirmName: plan.Name, Evidence: plan.Evidence})
+	if result := s.Execute(ctx, platform.Job{Operation: "app.delete", Target: "app:" + id, Payload: payload}); result.State != "succeeded" {
+		t.Fatal(result)
+	}
+	if _, err := engine.Volume(ctx, volume.Volume.Name); err != nil {
+		t.Fatal("volume was removed", err)
+	}
 }
 func errorsMissing(err error) bool { return err == docker.ErrMissing || errdefs.IsNotFound(err) }

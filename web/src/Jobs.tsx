@@ -22,7 +22,7 @@ export function JobsPage({ csrf }: { csrf: string }) {
     <p>Interrupted operations are not automatically repeated. Review jobs marked needs review before requesting a new operation.</p>
     {query.data?.items.length === 0 && <p>No jobs yet.</p>}
     <div className="panel table-wrap"><table><thead><tr><th scope="col">Operation</th><th scope="col">Target</th><th scope="col">State</th><th scope="col">Details</th><th scope="col">Updated</th><th scope="col">Actions</th></tr></thead><tbody>
-      {query.data?.items.map(j => <tr key={j.id}><td>{j.operation}</td><td>{j.target}</td><td>{j.state.replaceAll('_', ' ')}</td><td>{j.message}</td><td>{new Date(j.updatedAt).toLocaleString()}</td><td>{j.state === 'queued' && <button disabled={busy === j.id} onClick={() => void cancel(j.id)}>Cancel queued job</button>}</td></tr>)}
+      {query.data?.items.map(j => <tr id={j.id} key={j.id}><td>{j.operation}</td><td>{j.target}</td><td>{j.state.replaceAll('_', ' ')}</td><td>{j.message}</td><td>{new Date(j.updatedAt).toLocaleString()}</td><td>{j.state === 'queued' && <button disabled={busy === j.id} onClick={() => void cancel(j.id)}>Cancel queued job</button>}</td></tr>)}
     </tbody></table></div>
     {query.data?.nextCursor && <button onClick={() => setCursor(query.data.nextCursor)}>Next page</button>}{cursor && <button onClick={() => setCursor('')}>First page</button>}
   </>

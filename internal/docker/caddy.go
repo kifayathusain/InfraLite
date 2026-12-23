@@ -16,6 +16,7 @@ import (
 )
 
 type CaddyTarget struct {
+	Health           string   `json:"health"`
 	ID               string   `json:"id"`
 	Name             string   `json:"name"`
 	Config           string   `json:"config,omitempty"`
@@ -36,21 +37,40 @@ func (e *Engine) Caddy(selector string) *Caddy { return &Caddy{engine: e, select
 
 var caddyPath = regexp.MustCompile(`^/[A-Za-z0-9._/-]{1,300}$`)
 
+func (c *Caddy) OperatorSelected() bool { return c.selector != "" }
+
+func (c *Caddy) Candidates(ctx context.Context) ([]Item, error) {
+	items, err := c.engine.Containers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := []Item{}
+	for _, item := range items {
+		image := strings.TrimPrefix(strings.TrimPrefix(item.Image, "docker.io/"), "library/")
+		if item.State == "running" && item.Ownership != "self" && (image == "caddy" || strings.HasPrefix(image, "caddy:") || strings.HasPrefix(image, "caddy@")) {
+			out = append(out, Item{ID: item.ID, Name: item.Name})
+		}
+	}
+	return out, nil
+}
 func (c *Caddy) Inspect(ctx context.Context) (CaddyTarget, error) {
+	return c.InspectCandidate(ctx, "")
+}
+func (c *Caddy) InspectCandidate(ctx context.Context, id string) (CaddyTarget, error) {
 	selectName := c.selector
 	if selectName == "" {
-		items, err := c.engine.Containers(ctx)
+		items, err := c.Candidates(ctx)
 		if err != nil {
 			return CaddyTarget{}, err
 		}
 		for _, item := range items {
-			image := strings.TrimPrefix(strings.TrimPrefix(item.Image, "docker.io/"), "library/")
-			if item.State == "running" && (image == "caddy" || strings.HasPrefix(image, "caddy:") || strings.HasPrefix(image, "caddy@")) {
-				if selectName != "" {
-					return CaddyTarget{}, ErrConflict
-				}
-				selectName = item.ID
+			if id != "" && item.ID != id {
+				continue
 			}
+			if selectName != "" {
+				return CaddyTarget{}, ErrConflict
+			}
+			selectName = item.ID
 		}
 	}
 	if selectName == "" {
@@ -65,6 +85,10 @@ func (c *Caddy) Inspect(ctx context.Context) (CaddyTarget, error) {
 		return CaddyTarget{}, ErrConflict
 	}
 	t := CaddyTarget{ID: v.ID, Name: strings.TrimPrefix(v.Name, "/"), Explicit: c.selector != "", APIOnly: true, Networks: []string{}}
+	t.Health = "unchecked"
+	if v.State != nil && v.State.Health != nil {
+		t.Health = string(v.State.Health.Status)
+	}
 	if path.Base(v.Path) == "caddy" && len(v.Args) > 0 && v.Args[0] == "run" {
 		var adapter string
 		resume := false
